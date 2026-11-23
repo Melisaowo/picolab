@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/">
+        <file>icons/picolab.svg</file>
+    </qresource>
+</RCC>

@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "metadata": {
+    "name": "Drone FC Test Circuit",
+    "description": "Simple test circuit for EmulatorBinding integration"
+  },
+  "components": [
+    {
+      "id": "mcu",
+      "type": "MCU_RP2040",
+      "position": { "x": 100, "y": 100 },
+      "rotation": 0,
+      "parameters": {
+        "firmware_path": "test_firmware.elf"
+      },
+      "pins": [
+        { "name": "GPIO4", "direction": "output" },
+        { "name": "GPIO5", "direction": "output" },
+        { "name": "GPIO20", "direction": "output" },
+        { "name": "GPIO21", "direction": "output" },
+        { "name": "GPIO26", "direction": "input" }
+      ]
+    },
+    {
+      "id": "mpu6050",
+      "type": "IMU_MPU6050",
+      "position": { "x": 200, "y": 100 },
+      "rotation": 0,
+      "parameters": {
+        "i2c_address": "0x68"
+      },
+      "pins": [
+        { "name": "SDA", "direction": "input" },
+        { "name": "SCL", "direction": "input" },
+        { "name": "VCC", "direction": "power_in" },
+        { "name": "GND", "direction": "power_in" }
+      ]
+    },
+    {
+      "id": "esc1",
+      "type": "ESC",
+      "position": { "x": 300, "y": 50 },
+      "rotation": 0,
+      "parameters": {
+        "protocol": "DSHOT600"
+      },
+      "pins": [
+        { "name": "SIGNAL", "direction": "input" },
+        { "name": "VCC", "direction": "power_in" },
+        { "name": "GND", "direction": "power_in" }
+      ]
+    },
+    {
+      "id": "rc_receiver",
+      "type": "RC_RECEIVER",
+      "position": { "x": 300, "y": 150 },
+      "rotation": 0,
+      "parameters": {
+        "protocol": "CRSF"
+      },
+      "pins": [
+        { "name": "TX", "direction": "output" },
+        { "name": "RX", "direction": "input" },
+        { "name": "VCC", "direction": "power_in" },
+        { "name": "GND", "direction": "power_in" }
+      ]
+    }
+  ],
+  "nets": [
+    {
+      "name": "I2C_SDA",
+      "pins": [
+        { "component": "mcu", "pin": "GPIO4" },
+        { "component": "mpu6050", "pin": "SDA" }
+      ]
+    },
+    {
+      "name": "I2C_SCL",
+      "pins": [
+        { "component": "mcu", "pin": "GPIO5" },
+        { "component": "mpu6050", "pin": "SCL" }
+      ]
+    },
+    {
+      "name": "ESC1_SIGNAL",
+      "pins": [
+        { "component": "mcu", "pin": "GPIO20" },
+        { "component": "esc1", "pin": "SIGNAL" }
+      ]
+    },
+    {
+      "name": "RC_TX",
+      "pins": [
+        { "component": "mcu", "pin": "GPIO21" },
+        { "component": "rc_receiver", "pin": "RX" }
+      ]
+    },
+    {
+      "name": "ADC_BATTERY",
+      "pins": [
+        { "component": "mcu", "pin": "GPIO26" },
+        { "component": "mpu6050", "pin": "VCC" }
+      ]
+    }
+  ]
+}
