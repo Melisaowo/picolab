@@ -29,8 +29,12 @@ private slots:
     void testLoadRealElfAndReadMpu6050WhoAmI() {
         // Load a real compiled ELF (Pico SDK firmware)
         Emulator emu;
-        // Use build directory ELF (out-of-source build)
-        QString elfPath = "/home/picolab/picolab-build/bin/fixtures/firmware_mvp.elf";
+        // Use local test fixture
+        QString elfPath = QFINDTESTDATA("fixtures/firmware_mvp.elf");
+        if (elfPath.isEmpty()) {
+            // Fallback for running from build directory
+            elfPath = QString(TEST_SOURCE_DIR) + "/fixtures/firmware_mvp.elf";
+        }
         QVERIFY2(QFile::exists(elfPath), qPrintable("ELF not found at: " + elfPath));
 
         bool loaded = emu.loadFirmware(elfPath);
