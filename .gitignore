@@ -1,0 +1,132 @@
+# Build directories
+build/
+build-*/
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+CTestTestfile.cmake
+Testing/
+*.cmake~
+
+# Ninja
+build.ninja
+.ninja_deps
+.ninja_log
+.ninja_lock
+
+# Qt
+*.moc
+*_autogen/
+moc_*.cpp
+moc_predefs.h
+*.qrc.depends
+ui_*.h
+qrc_*.cpp
+
+# Qt Creator / IDE
+*.user
+*.autosave
+*.pro.user
+*.pro.user.*
+CMakeLists.txt.user*
+*.qbs.user*
+
+# VS Code
+.vscode/
+!.vscode/extensions.json
+!.vscode/settings.json.example
+
+# CLion / IntelliJ
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# Build artifacts
+*.o
+*.obj
+*.so
+*.dylib
+*.dll
+*.lib
+*.a
+*.exp
+*.pdb
+*.idb
+*.ilk
+*.exe
+*.elf
+*.uf2
+*.bin
+*.hex
+*.map
+*.disasm
+
+# Test outputs
+test_*.xml
+*.gcda
+*.gcno
+*.gcov
+coverage/
+*.profraw
+*.profdata
+
+# Logs
+*.log
+logs/
+
+# Temporary files
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+.#*
+.\#*
+
+# OS
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Environment / Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.ssh/
+id_rsa*
+id_ed25519*
+
+# IDE backup files
+*.bak
+*.orig
+*.rej
+
+# Clangd
+.clangd/
+compile_flags.txt
+
+# Doxygen
+docs/html/
+docs/latex/
+
+# Packaging
+*.deb
+*.rpm
+*.tar.gz
+*.zip
+*.AppImage
+*.dmg
+*.msi
+
+# Local config (user-specific)
+data/

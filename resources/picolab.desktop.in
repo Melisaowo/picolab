@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=@PROJECT_VERSION@
+Type=Application
+Name=PicoLab
+GenericName=Raspberry Pi Pico IDE
+Comment=Professional development environment for Raspberry Pi Pico and RP2040
+Exec=PicoLab %F
+Icon=picolab
+Terminal=false
+Categories=Development;IDE;Electronics;Engineering;
+MimeType=application/x-picolab-project;
+Keywords=Raspberry Pi;Pico;RP2040;embedded;microcontroller;IDE;
+StartupNotify=true
+StartupWMClass=PicoLab

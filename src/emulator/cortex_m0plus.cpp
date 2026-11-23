@@ -1,0 +1,1175 @@
+#include "cpu.h"
+#include "memory.h"
+#include <QLoggingCategory>
+#include <array>
+#include <cstdint>
+
+Q_DECLARE_LOGGING_CATEGORY(emulatorLog)
+
+namespace picolab {
+
+class CortexM0Plus : public Cpu {
+public:
+    struct CpuState {
+        Registers regs;
+        bool halted = false;
+        bool thumbState = true; // Cortex-M0+ is always Thumb
+    };
+
+    // NVIC/SCB register pointers (set by Emulator for interrupt handling)
+    uint32_t* m_nvicIser = nullptr;
+    uint32_t* m_nvicIcer = nullptr;
+    uint32_t* m_nvicIspr = nullptr;
+    uint32_t* m_nvicIcpr = nullptr;
+    uint32_t* m_nvicIpr = nullptr;
+    uint32_t* m_scbIcsr = nullptr;
+    uint32_t* m_scbVtor = nullptr;
+    uint32_t* m_scbShpr1 = nullptr;
+    uint32_t* m_scbShpr2 = nullptr;
+    uint32_t* m_scbShpr3 = nullptr;
+    uint32_t* m_systickCsr = nullptr;
+    uint32_t* m_systickRvr = nullptr;
+    uint32_t* m_systickCvr = nullptr;
+
+    explicit CortexM0Plus(Memory* memory)
+        : m_memory(memory)
+        , m_cycleCount(0)
+        , m_timerCallback(nullptr)
+        , m_pcCallback(nullptr)
+        , m_writeWatchCallback(nullptr) {}
+
+    ~CortexM0Plus() override = default;
+
+    // Cpu interface: Run with max cycles and timeout, returning RunResult
+    RunResult run(uint32_t maxCycles, std::chrono::milliseconds timeout = std::chrono::milliseconds(5000)) override {
+        RunResult result;
+        result.success = true;
+        result.cyclesExecuted = 0;
+        result.finalPc = 0;
+        result.error.clear();
+
+        auto startTime = std::chrono::steady_clock::now();
+
+        for (uint32_t i = 0; i < maxCycles && !m_state.halted; ++i) {
+            step();
+            m_cycleCount++;
+            result.cyclesExecuted = i + 1;
+            result.finalPc = m_state.regs.r[15];
+
+            // Call timer callback each cycle
+            if (m_timerCallback) {
+                m_timerCallback(1);
+            }
+
+            // Check timeout
+            auto elapsed = std::chrono::steady_clock::now() - startTime;
+            if (elapsed >= timeout) {
+                result.success = false;
+                result.error = "Timeout";
+                break;
+            }
+
+            // Check PC callback
+            uint32_t pc = m_state.regs.r[15] & ~1u;
+            if (m_pcCallback && m_pcCallback(pc, m_state.regs)) {
+                // PC callback handled the address (e.g., bootrom trampoline)
+                continue;
+            }
+        }
+
+        if (m_state.halted) {
+            result.success = true;
+        }
+
+        return result;
+    }
+
+    void reset() override {
+        m_cycleCount = 0;
+        m_state.halted = false;
+        m_state.thumbState = true;
+        // SP from vector table (address 0)
+        uint32_t sp = m_memory->read32(0x00000000);
+        uint32_t pc = m_memory->read32(0x00000004);
+        qCDebug(emulatorLog) << "CPU reset: SP=0x" << QString::number(sp, 16) << " PC=0x" << QString::number(pc, 16) << " (from vector table at 0x00000000/0x00000004)";
+        m_state.regs.r[13] = sp;
+        // PC from reset vector (address 4)
+        m_state.regs.r[15] = pc | 1; // Thumb bit
+        m_state.regs.xpsr = 0x01000000; // Thumb state bit
+    }
+
+    void step() override {
+        if (m_state.halted) return;
+        uint32_t pc = m_state.regs.r[15] & ~1u; // Mask Thumb bit for instruction fetch
+        // Debug: trace when PC enters boot ROM area
+        if (pc < 0x10000100) {
+            qCWarning(emulatorLog) << "PC entered boot ROM: PC=0x" << QString::number(pc, 16) << " SP=0x" << QString::number(m_state.regs.r[13], 16) << " LR=0x" << QString::number(m_state.regs.r[14], 16);
+        }
+        // Debug: trace around the problem BL
+        if (pc == 0x1000119e || pc == 0x10000de0 || pc == 0x30) {
+            qCDebug(emulatorLog) << "STEP_ENTRY: PC=0x" << QString::number(pc, 16) << " SP=0x" << QString::number(m_state.regs.r[13], 16) << " LR=0x" << QString::number(m_state.regs.r[14], 16);
+        }
+        uint16_t instr = 0;
+        if (!m_memory->read(pc, reinterpret_cast<uint8_t*>(&instr), 2)) {
+            qCWarning(emulatorLog) << "CPU: Invalid instruction fetch at PC=0x" << QString::number(pc, 16);
+            m_state.halted = true;
+            return;
+        }
+
+        // Check for 32-bit Thumb instruction (first halfword top 5 bits >= 0x1D)
+        // 32-bit Thumb instructions start with 11101 (0x1D), 11110 (0x1E), or 11111 (0x1F)
+        uint16_t top5 = instr >> 11;
+        if (top5 >= 0x1D) { // 0x1D, 0x1E, 0x1F = 11101, 11110, 11111
+            // This is a 32-bit instruction - fetch second halfword
+            uint16_t instr2 = 0;
+            if (!m_memory->read(pc + 2, reinterpret_cast<uint8_t*>(&instr2), 2)) {
+                qCWarning(emulatorLog) << "CPU: Invalid 32-bit instruction fetch at PC=0x" << QString::number(pc + 2, 16);
+                m_state.halted = true;
+                return;
+            }
+            qCDebug(emulatorLog) << "32-bit instruction: PC=0x" << QString::number(pc, 16)
+                                 << " instr1=0x" << QString::number(instr, 16)
+                                 << " instr2=0x" << QString::number(instr2, 16);
+            // Debug BL instructions
+            if ((instr & 0xF800) == 0xF000) {
+                qCDebug(emulatorLog) << "BL detected at PC=0x" << QString::number(pc, 16) << " LR will be set to 0x" << QString::number((pc + 4) | 1, 16);
+            }
+            m_state.regs.r[15] = (pc + 4) | 1; // Increment PC by 4 for 32-bit instruction
+            execute32(instr, instr2, pc);
+        } else {
+            // 16-bit instruction
+            m_state.regs.r[15] = (pc + 2) | 1; // Increment PC and keep Thumb bit set
+            // Debug: trace SP before PUSH at 0x10000de0
+            if (pc == 0x10000de0) {
+                qCDebug(emulatorLog) << "BEFORE PUSH at 0x10000de0: SP=0x" << QString::number(m_state.regs.r[13], 16) << " instr=0x" << QString::number(instr, 16);
+            }
+            // Debug: trace i2c_read_blocking patch at 0x10001744
+            if (pc == 0x10001744 || pc == 0x10001746 || pc == 0x10001748 || pc == 0x1000174a) {
+                qCDebug(emulatorLog) << "I2C_READ_PATCH: PC=0x" << QString::number(pc, 16) << " instr=0x" << QString::number(instr, 16) << " SP=0x" << QString::number(m_state.regs.r[13], 16) << " LR=0x" << QString::number(m_state.regs.r[14], 16);
+            }
+            // Debug: trace i2c_write_blocking and i2c_read_blocking calls
+            if (pc == 0x100002c8 || pc == 0x100002ec) {
+                qCDebug(emulatorLog) << "MAIN I2C CALL: PC=0x" << QString::number(pc, 16) << " instr=0x" << QString::number(instr, 16) << " SP=0x" << QString::number(m_state.regs.r[13], 16) << " LR=0x" << QString::number(m_state.regs.r[14], 16) << " R0=0x" << QString::number(m_state.regs.r[0], 16) << " R1=0x" << QString::number(m_state.regs.r[1], 16) << " R2=0x" << QString::number(m_state.regs.r[2], 16);
+            }
+            // Debug: trace main area
+            if (pc >= 0x10000280 && pc <= 0x10000300) {
+                qCDebug(emulatorLog) << "MAIN_FLOW: PC=0x" << QString::number(pc, 16) << " instr=0x" << QString::number(instr, 16) << " SP=0x" << QString::number(m_state.regs.r[13], 16) << " LR=0x" << QString::number(m_state.regs.r[14], 16) << " R0=0x" << QString::number(m_state.regs.r[0], 16) << " R1=0x" << QString::number(m_state.regs.r[1], 16) << " R2=0x" << QString::number(m_state.regs.r[2], 16);
+            }
+            execute(instr);
+        }
+        // Debug: trace full flow around data_cpy
+        if (pc >= 0x10000202 && pc <= 0x10000210) {
+            qCDebug(emulatorLog) << "FLOW: PC=0x" << QString::number(pc, 16) << " instr=0x" << QString::number(instr, 16)
+                << " LR=0x" << QString::number(m_state.regs.r[14], 16)
+                << " nextPC=0x" << QString::number(m_state.regs.r[15] & ~1u, 16);
+        }
+        if (pc == 0x10000236) { // BX LR at data_cpy_done
+            qCDebug(emulatorLog) << "BX LR at data_cpy_done: LR=0x" << QString::number(m_state.regs.r[14], 16)
+                << " nextPC=0x" << QString::number(m_state.regs.r[15] & ~1u, 16);
+        }
+        // Debug: trace clock_configure_internal calls/returns
+        if (pc >= 0x10000b40 && pc <= 0x10000bf0) {
+            qCDebug(emulatorLog) << "CLK_CFG: PC=0x" << QString::number(pc, 16) << " instr=0x" << QString::number(instr, 16)
+                << " SP=0x" << QString::number(m_state.regs.r[13], 16)
+                << " LR=0x" << QString::number(m_state.regs.r[14], 16)
+                << " nextPC=0x" << QString::number(m_state.regs.r[15] & ~1u, 16);
+        }
+        // Debug: trace around main/bss_fill area
+        if (pc >= 0x10001190 && pc <= 0x10001200) {
+            qCDebug(emulatorLog) << "MAIN_AREA: PC=0x" << QString::number(pc, 16) << " instr=0x" << QString::number(instr, 16)
+                << " SP=0x" << QString::number(m_state.regs.r[13], 16)
+                << " LR=0x" << QString::number(m_state.regs.r[14], 16)
+                << " nextPC=0x" << QString::number(m_state.regs.r[15] & ~1u, 16);
+        }
+        // Debug: trace SP after BL to runtime_run_initializers
+        if (pc == 0x1000119e) {
+            qCDebug(emulatorLog) << "AFTER BL at 0x1000119e: SP=0x" << QString::number(m_state.regs.r[13], 16) << " PC=0x" << QString::number(m_state.regs.r[15] & ~1u, 16);
+        }
+        // Debug: trace function at 0x10000de1
+        if (pc >= 0x10000de0 && pc <= 0x10000e30) {
+            qCDebug(emulatorLog) << "FUNC_DE1: PC=0x" << QString::number(pc, 16) << " instr=0x" << QString::number(instr, 16)
+                << " SP=0x" << QString::number(m_state.regs.r[13], 16)
+                << " LR=0x" << QString::number(m_state.regs.r[14], 16)
+                << " nextPC=0x" << QString::number(m_state.regs.r[15] & ~1u, 16);
+        }
+    }
+
+    void stop() override {
+        m_state.halted = true;
+    }
+
+    Registers getRegisters() const override {
+        return m_state.regs;
+    }
+
+    void setRegisters(const Registers& regs) override {
+        m_state.regs = regs;
+    }
+
+    uint32_t pc() const override {
+        return m_state.regs.r[15];
+    }
+
+    void setPc(uint32_t pc) override {
+        m_state.regs.r[15] = pc | 1; // Ensure Thumb bit
+    }
+
+    void setRegister(uint32_t reg, uint32_t value) override {
+        if (reg < 16) {
+            m_state.regs.r[reg] = value;
+        }
+    }
+
+    bool readMemory(uint32_t addr, uint8_t* data, size_t size) override {
+        return m_memory->read(addr, data, size);
+    }
+
+    bool writeMemory(uint32_t addr, const uint8_t* data, size_t size) override {
+        return m_memory->write(addr, data, size);
+    }
+
+    uint64_t getCycleCount() const override {
+        return m_cycleCount;
+    }
+
+    void resetCycleCount() override {
+        m_cycleCount = 0;
+    }
+
+    void setTimerCallback(TimerCallback callback) override {
+        m_timerCallback = callback;
+    }
+
+    void setPcCallback(PcCallback callback) override {
+        m_pcCallback = callback;
+    }
+
+    void setWriteWatchCallback(WriteWatchCallback callback) override {
+        m_writeWatchCallback = callback;
+    }
+
+    void recordPeripheralRead(uint32_t addr, uint64_t cycle) override {
+        Q_UNUSED(addr);
+        Q_UNUSED(cycle);
+        // For debugging/profiling - could log to a trace buffer
+    }
+
+    void recordPeripheralWrite(uint32_t addr, uint32_t value, uint64_t cycle) override {
+        Q_UNUSED(addr);
+        Q_UNUSED(value);
+        Q_UNUSED(cycle);
+        // For debugging/profiling - could log to a trace buffer
+    }
+
+private:
+    Memory* m_memory;
+    CpuState m_state;
+    uint64_t m_cycleCount = 0;
+    TimerCallback m_timerCallback;
+    PcCallback m_pcCallback;
+    WriteWatchCallback m_writeWatchCallback;
+
+    void execute(uint16_t instr) {
+        // Thumb-1 instruction decode (16-bit)
+        Q_UNUSED(instr);
+        uint16_t top5 = instr >> 11;
+        uint16_t top6 = instr >> 10;
+        uint16_t top8 = instr >> 8;
+        uint16_t top4 = instr >> 12;
+        Q_UNUSED(top5);
+        Q_UNUSED(top6);
+        Q_UNUSED(top8);
+        Q_UNUSED(top4);
+
+        // Shift (immediate) - 000xx
+        if ((instr & 0xE000) == 0x0000) { // LSL, LSR, ASR
+            executeShiftImmediate(instr);
+        }
+        // MOV/CMP/ADD/SUB immediate - 00100 / 00101 / 00110 / 00111 (check specific first)
+        else if ((instr & 0xF800) == 0x2000) { // MOVS rd, #imm
+            executeMovImmediate(instr);
+        }
+        else if ((instr & 0xF800) == 0x2800) { // CMPS rn, #imm
+            executeCmpImmediate(instr);
+        }
+        else if ((instr & 0xF800) == 0x3000) { // ADDS rd, #imm
+            executeAddImmediate(instr);
+        }
+        else if ((instr & 0xF800) == 0x3800) { // SUBS rd, #imm
+            executeSubImmediate(instr);
+        }
+        // Add/subtract - 001xx (register)
+        else if ((instr & 0xE000) == 0x2000) { // ADD/SUB register
+            executeAddSub(instr);
+        }
+        // ALU operations - 010000
+        else if ((instr & 0xFC00) == 0x4000) {
+            executeAlu(instr);
+        }
+        // Hi register operations/bx - 010001
+        else if ((instr & 0xFC00) == 0x4400) {
+            executeHiReg(instr);
+        }
+        // LDR/STR with immediate offset - 011xx
+        else if ((instr & 0xE000) == 0x6000) {
+            executeLdrStrImmediate(instr);
+        }
+        // LDR/STR register offset - 0101xx
+        else if ((instr & 0xF000) == 0x5000) {
+            executeLdrStrRegister(instr);
+        }
+        // LDR/STR sign-extended - 1000xx
+        else if ((instr & 0xF000) == 0x8000) {
+            executeLdrStrSignExtended(instr);
+        }
+        // LDR/STR SP-relative - 1001x
+        else if ((instr & 0xF000) == 0x9000) {
+            executeLdrStrSpRelative(instr);
+        }
+        // LDM/STM - 1100x
+        else if ((instr & 0xF000) == 0xC000) {
+            executeLdmStm(instr);
+        }
+        // LDR literal (PC-relative) - 1001x
+        else if ((instr & 0xF800) == 0x4800) {
+            executeLdrLiteral(instr);
+        }
+        // ADR (ADD PC-relative) - 10100
+        else if ((instr & 0xF800) == 0xA000) {
+            executeAdr(instr);
+        }
+        // ADD SP-relative - 10101
+        else if ((instr & 0xF800) == 0xA800) {
+            executeAddSp(instr);
+        }
+        // ADD/SUB SP with immediate - 1011 000x xxxxxxxx (0xB000-0xB07F for SUB, 0xB080-0xB0FF for ADD)
+        // Mask 0xFF80 checks bits 15:7
+        else if ((instr & 0xFF80) == 0xB000 || (instr & 0xFF80) == 0xB080) {
+            executeAddSubSp(instr);
+        }
+        // Conditional branch - 1101
+        else if ((instr & 0xF000) == 0xD000) {
+            qCDebug(emulatorLog) << "B.cond: PC=0x" << QString::number(m_state.regs.r[15] - 2, 16) << " instr=0x" << QString::number(instr, 16);
+            executeConditionalBranch(instr);
+        }
+        // Unconditional branch - 11100
+        else if ((instr & 0xF800) == 0xE000) {
+            executeUnconditionalBranch(instr);
+        }
+        // PUSH/POP - 1011 L 10 R reg_list (bits 15:9 = 1011010 for PUSH, 1011110 for POP)
+        // Mask 0xFE00 checks bits 15:9
+        else if ((instr & 0xFE00) == 0xB400 || (instr & 0xFE00) == 0xBC00) {
+            executePushPop(instr);
+        }
+        // BKPT/SVC - 11011111 / 11011110
+        else if ((instr & 0xFF00) == 0xBE00) { // BKPT
+            executeBkpt(instr);
+        }
+        else if ((instr & 0xFF00) == 0xDF00) { // SVC
+            executeSvc(instr);
+        }
+        // WFE/WFI - 10111111 0010xxxx (0xBF20 for WFE, 0xBF30 for WFI)
+        else if ((instr & 0xFFFF) == 0xBF20) { // WFE - Wait For Event
+            // On Cortex-M0+, WFE acts as NOP when no events are pending
+            qCDebug(emulatorLog) << "WFE: treated as NOP at PC=0x" << QString::number(m_state.regs.r[15] - 2, 16);
+            return;
+        }
+        else if ((instr & 0xFFFF) == 0xBF30) { // WFI - Wait For Interrupt
+            // On Cortex-M0+, WFI acts as NOP when no interrupts are pending
+            qCDebug(emulatorLog) << "WFI: treated as NOP at PC=0x" << QString::number(m_state.regs.r[15] - 2, 16);
+            return;
+        }
+        // NOP (16-bit) - 10111111 00000000 (0xBF00)
+        else if ((instr & 0xFFFF) == 0xBF00) { // NOP - No Operation
+            qCDebug(emulatorLog) << "NOP at PC=0x" << QString::number(m_state.regs.r[15] - 2, 16);
+            return;
+        }
+        else {
+            // Unimplemented instruction
+            qCWarning(emulatorLog) << "Unimplemented instruction:" << QString::number(instr, 16).toUpper().rightJustified(4, '0')
+                                   << "at PC:" << QString::number(m_state.regs.r[15] - 2, 16).toUpper().rightJustified(8, '0');
+            m_state.halted = true;
+        }
+    }
+
+    // 32-bit Thumb instruction execution
+    void execute32(uint16_t instr1, uint16_t instr2, uint32_t pc) {
+        Q_UNUSED(pc);
+        // Check for MSR (Move to Special Register) - F380 8800 pattern
+        // MSR MSP, Rn: 11110 01110 1000 0000 1000 1000 (F380 8800-880F)
+        // MSR PSP, Rn: similar
+        if ((instr1 & 0xFF00) == 0xF300 && (instr2 & 0xFF00) == 0x8800) {
+            // MSR MSP/PSP
+            uint32_t rn = instr2 & 0xF;
+            uint32_t val = m_state.regs.r[rn];
+            if ((instr1 & 0x00F0) == 0x0000) {
+                // MSP
+                m_state.regs.r[13] = val;
+            } else {
+                // PSP - not used in Cortex-M0+
+                // Just treat as NOP for now
+            }
+            return;
+        }
+
+        // Check for MRS (Move from Special Register) - F3EF 8xxx pattern
+        // MRS Rd, <spec_reg>: 11110 01110 1111 1110 1000 xxxx xxxx (0xF3EF 0x8xxx)
+        // Common spec registers: APSR=0x00, IPSR=0x05, EPSR=0x06, etc.
+        if ((instr1 & 0xFFFF) == 0xF3EF && (instr2 & 0xF000) == 0x8000) {
+            // MRS instruction
+            uint32_t rd = (instr2 >> 8) & 0xF;
+            uint32_t specReg = instr2 & 0xFF;
+            uint32_t val = 0;
+            switch (specReg) {
+                case 0x00: // APSR
+                    val = m_state.regs.xpsr & 0xF0000000; // N,Z,C,V flags
+                    break;
+                case 0x05: // IPSR - Interrupt Program Status Register
+                    val = 0; // Thread mode, no exception active
+                    break;
+                case 0x06: // EPSR
+                    val = m_state.regs.xpsr & 0x07000000; // Thumb state, etc.
+                    break;
+                default:
+                    val = 0;
+            }
+            m_state.regs.r[rd] = val;
+            qCDebug(emulatorLog) << "MRS: Rd=" << rd << " SpecReg=0x" << QString::number(specReg, 16)
+                                 << " val=0x" << QString::number(val, 16) << " PC=0x" << QString::number(pc, 16);
+            return;
+        }
+
+        // Check for VMRS/VMSR (VFP/NEON) - EDxx pattern
+        // Cortex-M0+ doesn't have VFP, but some firmware may include these
+        if ((instr1 & 0xFF00) == 0xED00) {
+            // VFP instruction - treat as NOP on Cortex-M0+
+            qCDebug(emulatorLog) << "VFP instruction treated as NOP: PC=0x" << QString::number(pc, 16)
+                                 << " instr1=0x" << QString::number(instr1, 16)
+                                 << " instr2=0x" << QString::number(instr2, 16);
+            return;
+        }
+
+        // Check for BL (long branch) - 11110 / 11111
+        if ((instr1 & 0xF800) == 0xF000) {
+            // First halfword: 11110 S imm10 (at PC-2)
+            // Second halfword: 11111 J1 J2 imm11 (at PC)
+            // PC at this point has Thumb bit set and points to after first halfword (i.e., at second halfword)
+            uint32_t s = (instr1 >> 10) & 1;
+            uint32_t imm10 = instr1 & 0x3FF;
+            uint32_t j1 = (instr2 >> 13) & 1;
+            uint32_t j2 = (instr2 >> 11) & 1;
+            uint32_t imm11 = instr2 & 0x7FF;
+
+            // Calculate offset (25-bit signed value: S:I1:I2:imm10:imm11:0)
+            uint32_t i1 = ~(j1 ^ s) & 1;
+            uint32_t i2 = ~(j2 ^ s) & 1;
+            int32_t offset = (static_cast<int32_t>(s) << 24) |
+                             (static_cast<int32_t>(i1) << 23) |
+                             (static_cast<int32_t>(i2) << 22) |
+                             (static_cast<int32_t>(imm10) << 12) |
+                             (static_cast<int32_t>(imm11) << 1);
+            // Sign-extend from bit 24 (the 25-bit offset's sign bit)
+            if (offset & (1 << 24)) {
+                offset |= 0xFE000000; // Set bits 31:25 to 1
+            }
+
+            // LR = return address (instruction after BL) with Thumb bit
+            m_state.regs.r[14] = (pc + 4) | 1;
+            // PC = PC + offset (where PC for branch calculation is address of first halfword + 4)
+            uint32_t branchPc = pc + 4;
+            uint32_t newPc = (branchPc + offset) | 1;
+            // Debug: trace all BL instructions with SP
+            if (pc == 0x1000119e || pc == 0x30) {
+                qCDebug(emulatorLog) << "BL: pc=0x" << QString::number(pc, 16)
+                    << " LR=0x" << QString::number((pc + 4) | 1, 16)
+                    << " target=0x" << QString::number(newPc, 16)
+                    << " SP before=0x" << QString::number(m_state.regs.r[13], 16);
+            }
+            m_state.regs.r[15] = newPc;
+            if (pc == 0x1000119e || pc == 0x30) {
+                qCDebug(emulatorLog) << "BL after: SP=0x" << QString::number(m_state.regs.r[13], 16);
+            }
+            return;
+        }
+
+        // Other 32-bit instructions - treat as unimplemented
+        qCWarning(emulatorLog) << "Unimplemented 32-bit instruction:"
+                               << QString::number(instr1, 16).toUpper().rightJustified(4, '0') << " "
+                               << QString::number(instr2, 16).toUpper().rightJustified(4, '0')
+                               << "at PC:" << QString::number(pc, 16).toUpper().rightJustified(8, '0');
+        m_state.halted = true;
+    }
+
+    // Shift immediate
+    void executeShiftImmediate(uint16_t instr) {
+        // LSL/LSR/ASR immediate: format 000xx
+        // Bits: [15:11]=op, [10:6]=imm5, [5:3]=Rm, [2:0]=Rd
+        uint32_t rd = instr & 0x7;
+        uint32_t rm = (instr >> 3) & 0x7;
+        uint32_t shiftType = (instr >> 11) & 0x3; // 0=LSL, 1=LSR, 2=ASR, 3=ROR (not in this format)
+        uint32_t imm5 = (instr >> 6) & 0x1F; // shift amount
+
+        // ARM: imm5=0 means shift by 32
+        if (imm5 == 0) imm5 = 32;
+
+        uint32_t val = m_state.regs.r[rm];
+        uint32_t result = 0;
+        bool carry = false;
+
+        switch (shiftType) {
+            case 0: // LSL
+                // ARM: LSL #32 produces 0, carry = bit 0 of original value
+                if (imm5 == 32) {
+                    result = 0;
+                    carry = val & 1;
+                } else {
+                    result = val << imm5;
+                    carry = (val >> (32 - imm5)) & 1;
+                }
+                break;
+            case 1: // LSR
+                // ARM: LSR #32 produces 0, carry = bit 31 of original value
+                if (imm5 == 32) {
+                    result = 0;
+                    carry = (val >> 31) & 1;
+                } else {
+                    result = val >> imm5;
+                    carry = (val >> (imm5 - 1)) & 1;
+                }
+                break;
+            case 2: // ASR
+                // ARM: ASR #32 produces sign-extended (all 0 or all 1), carry = bit 31
+                if (imm5 == 32) {
+                    result = static_cast<int32_t>(val) >> 31; // All 0s or all 1s
+                    carry = (val >> 31) & 1;
+                } else {
+                    result = static_cast<int32_t>(val) >> imm5;
+                    carry = (val >> (imm5 - 1)) & 1;
+                }
+                break;
+        }
+
+        m_state.regs.r[rd] = result;
+        updateFlags(result, carry);
+    }
+
+    // ADD/SUB register/immediate
+    void executeAddSub(uint16_t instr) {
+        uint32_t rd = instr & 0x7;
+        uint32_t rn = (instr >> 3) & 0x7;
+        uint32_t rm = (instr >> 6) & 0x7;
+        bool isSub = (instr >> 9) & 1;
+        bool imm = (instr >> 10) & 1;
+
+        if (imm) {
+            uint32_t imm3 = (instr >> 6) & 0x7;
+            uint32_t val = m_state.regs.r[rn];
+            uint32_t result = isSub ? val - imm3 : val + imm3;
+            m_state.regs.r[rd] = result;
+            updateFlags(result, isSub ? (val < imm3) : (result < val));
+        } else {
+            uint32_t val1 = m_state.regs.r[rn];
+            uint32_t val2 = m_state.regs.r[rm];
+            uint32_t result = isSub ? val1 - val2 : val1 + val2;
+            m_state.regs.r[rd] = result;
+            updateFlags(result, isSub ? (val1 < val2) : (result < val1));
+        }
+    }
+
+    void executeMovImmediate(uint16_t instr) {
+        uint32_t rd = (instr >> 8) & 0x7;
+        uint32_t imm8 = instr & 0xFF;
+        m_state.regs.r[rd] = imm8;
+        updateFlags(imm8, false);
+    }
+
+    void executeCmpImmediate(uint16_t instr) {
+        uint32_t rn = (instr >> 8) & 0x7;
+        uint32_t imm8 = instr & 0xFF;
+        uint32_t val = m_state.regs.r[rn];
+        bool carry = (val >= imm8);
+        updateFlags(val - imm8, carry);
+    }
+
+    void executeAddImmediate(uint16_t instr) {
+        uint32_t rd = (instr >> 8) & 0x7;
+        uint32_t imm8 = instr & 0xFF;
+        uint32_t val = m_state.regs.r[rd];
+        uint32_t result = val + imm8;
+        m_state.regs.r[rd] = result;
+        updateFlags(result, result < val);
+    }
+
+    void executeSubImmediate(uint16_t instr) {
+        uint32_t rd = (instr >> 8) & 0x7;
+        uint32_t imm8 = instr & 0xFF;
+        uint32_t val = m_state.regs.r[rd];
+        uint32_t result = val - imm8;
+        m_state.regs.r[rd] = result;
+        updateFlags(result, val < imm8);
+    }
+
+    // ALU operations
+    void executeAlu(uint16_t instr) {
+        uint32_t rd = instr & 0x7;
+        uint32_t rm = (instr >> 3) & 0x7;
+        uint32_t op = (instr >> 6) & 0xF;
+
+        uint32_t val1 = m_state.regs.r[rd];
+        uint32_t val2 = m_state.regs.r[rm];
+        uint32_t result = 0;
+        bool carry = false;
+
+        switch (op) {
+            case 0x0: // AND
+                result = val1 & val2;
+                break;
+            case 0x1: // EOR
+                result = val1 ^ val2;
+                break;
+            case 0x2: // LSL
+                result = val1 << (val2 & 0xFF);
+                carry = (val2 <= 32 && val2 > 0) ? (val1 >> (32 - (val2 & 0xFF))) & 1 : false;
+                break;
+            case 0x3: // LSR
+                result = val1 >> (val2 & 0xFF);
+                carry = (val2 <= 32 && val2 > 0) ? (val1 >> ((val2 & 0xFF) - 1)) & 1 : false;
+                break;
+            case 0x4: // ASR
+                result = static_cast<int32_t>(val1) >> (val2 & 0xFF);
+                carry = (val2 <= 32 && val2 > 0) ? (val1 >> ((val2 & 0xFF) - 1)) & 1 : (val1 >> 31) & 1;
+                break;
+            case 0x5: // ADC
+            {
+                bool c = m_state.regs.xpsr & (1 << 29);
+                uint64_t sum = static_cast<uint64_t>(val1) + val2 + c;
+                result = static_cast<uint32_t>(sum);
+                carry = (sum >> 32) & 1;
+                updateFlagsAdd(val1, val2 + c, result);
+                m_state.regs.r[rd] = result;
+                return;
+            }
+            case 0x6: // SBC
+            {
+                bool c = m_state.regs.xpsr & (1 << 29);
+                int64_t diff = static_cast<int64_t>(val1) - static_cast<int64_t>(val2) - (c ? 0 : 1);
+                result = static_cast<uint32_t>(diff);
+                carry = (diff >> 32) & 1;
+                updateFlagsSub(val1, val2 + (c ? 0 : 1), result);
+                m_state.regs.r[rd] = result;
+                return;
+            }
+            case 0x7: // ROR
+                result = (val1 >> (val2 & 0x1F)) | (val1 << (32 - (val2 & 0x1F)));
+                carry = (val2 > 0) ? (val1 >> ((val2 - 1) & 0x1F)) & 1 : false;
+                break;
+            case 0x8: // TST
+                result = val1 & val2;
+                updateFlags(result, carry);
+                return; // TST doesn't write result
+            case 0x9: // NEG
+                result = 0 - val2;
+                updateFlags(result, val2 != 0);
+                break;
+            case 0xA: { // CMP
+                result = val1 - val2;
+                bool carryFlag = (val1 >= val2);
+                updateFlags(result, carryFlag);
+                return; // CMP doesn't write result
+            }
+            case 0xB: // CMN
+                result = val1 + val2;
+                updateFlags(result, result < val1);
+                return; // CMN doesn't write result
+            case 0xC: // ORR
+                result = val1 | val2;
+                break;
+            case 0xD: // MUL
+                result = val1 * val2;
+                break;
+            case 0xE: // BIC
+                result = val1 & ~val2;
+                qCWarning(emulatorLog) << "BIC: rd=" << rd << " rm=" << rm << " val1=0x" << QString::number(val1, 16) << " val2=0x" << QString::number(val2, 16) << " result=0x" << QString::number(result, 16) << " PC=0x" << QString::number(m_state.regs.r[15] & ~1, 16);
+                break;
+            case 0xF: // MVN
+                result = ~val2;
+                break;
+        }
+
+        if (op != 0x8 && op != 0xA && op != 0xB) { // Not TST/CMP/CMN
+            m_state.regs.r[rd] = result;
+            updateFlags(result, carry);
+        }
+    }
+
+    // Hi register operations / BX / BLX
+    void executeHiReg(uint16_t instr) {
+        uint32_t rd = (instr & 0x7) | ((instr >> 4) & 0x8);
+        uint32_t rm = (instr >> 3) & 0xF;
+        uint32_t op = (instr >> 8) & 0x3;
+        uint32_t h = (instr >> 6) & 0x1; // H bit for BLX
+
+        switch (op) {
+            case 0: // ADD
+                m_state.regs.r[rd] += m_state.regs.r[rm];
+                break;
+            case 1: // CMP
+                updateFlags(m_state.regs.r[rd] - m_state.regs.r[rm], m_state.regs.r[rd] < m_state.regs.r[rm]);
+                break;
+            case 2: // MOV
+                qCWarning(emulatorLog) << "MOV reg: rd=" << rd << " rm=" << rm << " value=0x" << QString::number(m_state.regs.r[rm], 16) << " PC=0x" << QString::number(m_state.regs.r[15] & ~1, 16);
+                // MOV with PC as destination acts as branch (like BX)
+                if (rd == 15) {
+                    m_state.regs.r[15] = m_state.regs.r[rm] & ~1;
+                    if (m_state.regs.r[rm] & 1) {
+                        m_state.thumbState = true;
+                    }
+                } else {
+                    m_state.regs.r[rd] = m_state.regs.r[rm];
+                }
+                break;
+            case 3: // BX (16-bit only on Cortex-M0+; BLX is 32-bit)
+                // Ignore H bit for 16-bit - both h=0 and h=1 are BX on Cortex-M0+
+                qCDebug(emulatorLog) << "BX: Rm=" << rm << " value=" << QString::number(m_state.regs.r[rm], 16) << " from PC=" << QString::number(m_state.regs.r[15] - 2, 16);
+                m_state.regs.r[15] = m_state.regs.r[rm] & ~1;
+                if (m_state.regs.r[rm] & 1) {
+                    m_state.thumbState = true;
+                }
+                return;
+        }
+    }
+
+    // LDR/STR with immediate offset
+    void executeLdrStrImmediate(uint16_t instr) {
+        uint32_t rd = instr & 0x7;
+        uint32_t rn = (instr >> 3) & 0x7;
+        uint32_t imm5 = (instr >> 6) & 0x1F;
+        uint32_t size = (instr >> 10) & 0x3; // bits 11-10: 00=word, 01=byte, 10=halfword
+        // ARM Thumb encoding: bit 12 = 0 -> LDR (load), 1 -> STR (store)
+        bool isLoad = ((instr >> 12) & 1) == 0;
+
+        uint32_t addr = m_state.regs.r[rn] + (imm5 * (size == 1 ? 1 : (size == 2 ? 2 : 4)));
+
+        if (addr >= 0xD0000000 && addr < 0xD0000100) {
+            qCDebug(emulatorLog) << "CPU LDR/STR: PC=0x" << QString::number(m_state.regs.r[15] - 2, 16)
+                << " addr=0x" << QString::number(addr, 16)
+                << " Rn=R" << rn << " val=0x" << QString::number(m_state.regs.r[rn], 16)
+                << " imm5=" << imm5 << " size=" << size << " isLoad=" << isLoad;
+        }
+
+        if (addr >= 0x4000E000 && addr < 0x4000F000 && !isLoad) {
+            qCWarning(emulatorLog) << "STR PLL_SYS: PC=0x" << QString::number(m_state.regs.r[15] & ~1, 16)
+                << " addr=0x" << QString::number(addr, 16) << " val=0x" << QString::number(m_state.regs.r[rd], 16);
+        }
+        if (addr >= 0x4000F000 && addr < 0x40010000 && !isLoad) {
+            qCWarning(emulatorLog) << "STR PLL_USB: PC=0x" << QString::number(m_state.regs.r[15] & ~1, 16)
+                << " addr=0x" << QString::number(addr, 16) << " val=0x" << QString::number(m_state.regs.r[rd], 16);
+        }
+
+        if (isLoad) {
+            if (size == 1) { // byte
+                m_state.regs.r[rd] = m_memory->read8(addr);
+            } else if (size == 2) { // halfword
+                m_state.regs.r[rd] = m_memory->read16(addr);
+            } else { // word
+                m_state.regs.r[rd] = m_memory->read32(addr);
+            }
+        } else {
+            if (size == 1) { // byte
+                m_memory->write8(addr, m_state.regs.r[rd] & 0xFF);
+            } else if (size == 2) { // halfword
+                m_memory->write16(addr, m_state.regs.r[rd] & 0xFFFF);
+            } else { // word
+                m_memory->write32(addr, m_state.regs.r[rd]);
+            }
+        }
+    }
+
+    // LDR/STR register offset
+    void executeLdrStrRegister(uint16_t instr) {
+        uint32_t rd = instr & 0x7;
+        uint32_t rn = (instr >> 3) & 0x7;
+        uint32_t rm = (instr >> 6) & 0x7;
+        bool isByte = (instr >> 10) & 1;
+        bool isLoad = (instr >> 11) & 1;
+
+        uint32_t addr = m_state.regs.r[rn] + m_state.regs.r[rm];
+
+        if (isLoad) {
+            if (isByte) {
+                m_state.regs.r[rd] = m_memory->read8(addr);
+            } else {
+                m_state.regs.r[rd] = m_memory->read32(addr);
+            }
+        } else {
+            if (isByte) {
+                m_memory->write8(addr, m_state.regs.r[rd] & 0xFF);
+            } else {
+                m_memory->write32(addr, m_state.regs.r[rd]);
+            }
+        }
+    }
+
+    // LDR/STR sign-extended
+    void executeLdrStrSignExtended(uint16_t instr) {
+        uint32_t rd = instr & 0x7;
+        uint32_t rn = (instr >> 3) & 0x7;
+        uint32_t rm = (instr >> 6) & 0x7;
+        bool isByte = (instr >> 11) & 1; // H for halfword
+        bool isLoad = (instr >> 12) & 1;
+
+        uint32_t addr = m_state.regs.r[rn] + m_state.regs.r[rm];
+
+        if (isLoad) {
+            if (isByte) { // LDRB
+                m_state.regs.r[rd] = m_memory->read8(addr);
+            } else { // LDRH
+                m_state.regs.r[rd] = m_memory->read16(addr);
+            }
+        } else {
+            if (isByte) { // STRB
+                m_memory->write8(addr, m_state.regs.r[rd] & 0xFF);
+            } else { // STRH
+                m_memory->write16(addr, m_state.regs.r[rd] & 0xFFFF);
+            }
+        }
+    }
+
+    // LDR/STR SP-relative
+    void executeLdrStrSpRelative(uint16_t instr) {
+        uint32_t rd = (instr >> 8) & 0x7;
+        uint32_t imm8 = instr & 0xFF;
+        bool isLoad = (instr >> 12) & 1;
+
+        uint32_t addr = m_state.regs.r[13] + (imm8 * 4);
+
+        if (isLoad) {
+            m_state.regs.r[rd] = m_memory->read32(addr);
+        } else {
+            m_memory->write32(addr, m_state.regs.r[rd]);
+        }
+    }
+
+    // LDR literal (PC-relative)
+    void executeLdrLiteral(uint16_t instr) {
+        uint32_t rd = (instr >> 8) & 0x7;
+        uint32_t imm8 = instr & 0xFF;
+        uint32_t pc = m_state.regs.r[15];
+        pc = (pc + 2) & ~3; // Align to 4 bytes
+        uint32_t addr = pc + (imm8 * 4);
+        uint32_t val = m_memory->read32(addr);
+        m_state.regs.r[rd] = val;
+    }
+
+    // ADD SP-relative
+    void executeAddSp(uint16_t instr) {
+        uint32_t rd = (instr >> 8) & 0x7;
+        uint32_t imm8 = instr & 0xFF;
+        m_state.regs.r[rd] = m_state.regs.r[13] + (imm8 * 4);
+    }
+
+    // ADD/SUB SP with immediate - 10110 1/0 imm7
+    // ADD SP, SP, #imm7: 10110 1 imm7 (0xB080-0xB0FF)
+    // SUB SP, SP, #imm7: 10110 0 imm7 (0xB000-0xB07F)
+    void executeAddSubSp(uint16_t instr) {
+        uint32_t imm7 = instr & 0x7F;
+        uint32_t imm32 = imm7 * 4;
+        bool isAdd = (instr >> 7) & 1; // Bit 7: 1=ADD, 0=SUB
+        if (isAdd) {
+            m_state.regs.r[13] += imm32;
+            qCDebug(emulatorLog) << "ADD SP, SP, #" << imm32 << " -> SP=0x" << QString::number(m_state.regs.r[13], 16);
+        } else {
+            m_state.regs.r[13] -= imm32;
+            qCDebug(emulatorLog) << "SUB SP, SP, #" << imm32 << " -> SP=0x" << QString::number(m_state.regs.r[13], 16);
+        }
+    }
+
+    // ADR (ADD PC-relative) - Thumb encoding T1
+    void executeAdr(uint16_t instr) {
+        uint32_t rd = (instr >> 8) & 0x7;
+        uint32_t imm8 = instr & 0xFF;
+        uint32_t pc = ((m_state.regs.r[15] & ~1u) + 2) & ~3u;
+        m_state.regs.r[rd] = pc + (imm8 * 4);
+    }
+
+    // Conditional branch
+    void executeConditionalBranch(uint16_t instr) {
+        uint32_t cond = (instr >> 8) & 0xF;
+        int32_t imm8 = static_cast<int8_t>(instr & 0xFF);
+        int32_t offset = imm8 * 2;
+
+        bool take = false;
+        uint32_t xpsr = m_state.regs.xpsr;
+        bool N = xpsr & (1 << 31);
+        bool Z = xpsr & (1 << 30);
+        bool C = xpsr & (1 << 29);
+        bool V = xpsr & (1 << 28);
+
+        switch (cond) {
+            case 0x0: take = Z; break;         // EQ
+            case 0x1: take = !Z; break;        // NE
+            case 0x2: take = C; break;         // CS/HS
+            case 0x3: take = !C; break;        // CC/LO
+            case 0x4: take = N; break;         // MI
+            case 0x5: take = !N; break;        // PL
+            case 0x6: take = V; break;         // VS
+            case 0x7: take = !V; break;        // VC
+            case 0x8: take = C && !Z; break;   // HI
+            case 0x9: take = !C || Z; break;   // LS
+            case 0xA: take = N == V; break;    // GE
+            case 0xB: take = N != V; break;    // LT
+            case 0xC: take = !Z && (N == V); break; // GT
+            case 0xD: take = Z || (N != V); break;  // LE
+            case 0xE: take = true; break;      // AL (always)
+            case 0xF: break;                   // Reserved (NV)
+        }
+
+        if (take) {
+            // ARM PC for branch calculation = instruction address + 4
+            // Current m_state.regs.r[15] = instruction address + 2 (with Thumb bit)
+            uint32_t branchPc = (m_state.regs.r[15] & ~1u) + 2;
+            uint32_t newPc = (branchPc + offset) | 1;
+            m_state.regs.r[15] = newPc;
+        }
+    }
+
+    // Unconditional branch
+    void executeUnconditionalBranch(uint16_t instr) {
+        int32_t imm11 = static_cast<int16_t>((instr & 0x7FF) << 5) >> 5; // Sign-extend 11 bits
+        int32_t offset = imm11 * 2;
+        // ARM PC for branch calculation = instruction address + 4
+        uint32_t branchPc = (m_state.regs.r[15] & ~1u) + 2;
+        uint32_t newPc = (branchPc + offset) | 1;
+        m_state.regs.r[15] = newPc;
+    }
+
+    // BL (long branch with link)
+    void executeBl(uint16_t instr) {
+        // First halfword: 11110 S imm10 (at PC-2)
+        // Second halfword: 11111 J1 J2 imm11 (at PC)
+        // PC at this point has Thumb bit set and points to after first halfword (i.e., at second halfword)
+        uint32_t pc = m_state.regs.r[15];
+        uint32_t alignedPc = pc & ~1u; // Address of second halfword
+        uint16_t instr2 = m_memory->read16(alignedPc);
+        m_state.regs.r[15] = (alignedPc + 2) | 1; // Next instruction after BL (2 halfwords = 4 bytes from first halfword)
+
+        uint32_t s = (instr >> 10) & 1;
+        uint32_t imm10 = instr & 0x3FF;
+        uint32_t j1 = (instr2 >> 13) & 1;
+        uint32_t j2 = (instr2 >> 11) & 1;
+        uint32_t imm11 = instr2 & 0x7FF;
+
+        // Calculate offset (25-bit signed value: S:I1:I2:imm10:imm11:0)
+        uint32_t i1 = ~(j1 ^ s) & 1;
+        uint32_t i2 = ~(j2 ^ s) & 1;
+        int32_t offset = (static_cast<int32_t>(s) << 24) |
+                         (static_cast<int32_t>(i1) << 23) |
+                         (static_cast<int32_t>(i2) << 22) |
+                         (static_cast<int32_t>(imm10) << 12) |
+                         (static_cast<int32_t>(imm11) << 1);
+        // Sign-extend from bit 24 (the 25-bit offset's sign bit)
+        if (offset & (1 << 24)) {
+            offset |= 0xFE000000; // Set bits 31:25 to 1
+        }
+
+        // LR = return address (instruction after BL) with Thumb bit
+        m_state.regs.r[14] = m_state.regs.r[15];
+        // PC = PC + offset (where PC for branch calculation is address of first halfword + 4)
+        uint32_t firstHalfwordAddr = (alignedPc - 2) & ~1u;
+        uint32_t branchPc = firstHalfwordAddr + 4;
+        uint32_t newPc = (branchPc + offset) | 1;
+        m_state.regs.r[15] = newPc;
+
+        // Debug: trace BL to runtime_run_initializers
+        if (firstHalfwordAddr == 0x1000119e || newPc == 0x10000de1) {
+            qCDebug(emulatorLog) << "BL: firstHalfword=0x" << QString::number(firstHalfwordAddr, 16)
+                << " offset=0x" << QString::number(offset, 16)
+                << " branchPc=0x" << QString::number(branchPc, 16)
+                << " newPc=0x" << QString::number(newPc, 16)
+                << " LR=0x" << QString::number(m_state.regs.r[14], 16)
+                << " SP before BL=0x" << QString::number(m_state.regs.r[13], 16)
+                << " SP after BL=0x" << QString::number(m_state.regs.r[13], 16);
+        }
+    }
+
+    // PUSH/POP
+    void executePushPop(uint16_t instr) {
+        uint32_t regs = instr & 0xFF;
+        bool isPop = (instr >> 11) & 1;
+        bool includeLr = (instr >> 8) & 1;
+
+        // Instruction address is PC - 2 (since PC was incremented by 2 in step() before calling execute())
+        uint32_t instrAddr = (m_state.regs.r[15] - 2) & ~1u;
+        bool traceThis = (instrAddr == 0x10000de0) || (instrAddr == 0x10000dfe);
+
+        // Always trace PUSH/POP in runtime_run_initializers
+        if (instrAddr >= 0x10000de0 && instrAddr <= 0x10000dfe) {
+            qCDebug(emulatorLog) << (isPop ? "POP" : "PUSH") << ": instrAddr=0x" << QString::number(instrAddr, 16) << " instr=0x" << QString::number(instr, 16)
+                << " SP before=0x" << QString::number(m_state.regs.r[13], 16)
+                << " regs=0x" << QString::number(regs, 16)
+                << " popcount=" << __builtin_popcount(regs)
+                << " includeLr=" << includeLr
+                << " count=" << (__builtin_popcount(regs) + (includeLr ? 1 : 0))
+                << " LR=0x" << QString::number(m_state.regs.r[14], 16);
+        }
+
+        if (isPop) {
+            // POP - load from stack
+            uint32_t addr = m_state.regs.r[13];
+            if (!traceThis && (instrAddr >= 0x10000de0 && instrAddr <= 0x10000e30)) {
+                qCDebug(emulatorLog) << "POP at 0x" << QString::number(instrAddr, 16) << " SP before=0x" << QString::number(addr, 16) << " regs=0x" << QString::number(regs, 16) << " includeLr=" << includeLr;
+            }
+            for (int i = 0; i < 8; ++i) {
+                if (regs & (1 << i)) {
+                    uint32_t val = m_memory->read32(addr);
+                    m_state.regs.r[i] = val;
+                    // Debug: trace POP values in runtime_run_initializers range
+                    if ((instrAddr >= 0x10000de0 && instrAddr <= 0x10000e30)) {
+                        qCDebug(emulatorLog) << "  POP r" << i << " = 0x" << QString::number(val, 16) << " from 0x" << QString::number(addr, 16);
+                    }
+                    addr += 4;
+                }
+            }
+            if (includeLr) {
+                uint32_t pcVal = m_memory->read32(addr);
+                m_state.regs.r[15] = pcVal | 1; // PC with Thumb bit
+                if ((instrAddr >= 0x10000de0 && instrAddr <= 0x10000e30)) {
+                    qCDebug(emulatorLog) << "  POP PC = 0x" << QString::number(pcVal | 1, 16) << " from 0x" << QString::number(addr, 16);
+                }
+            }
+            m_state.regs.r[13] = addr + (includeLr ? 4 : 0);
+            if (traceThis) {
+                qCDebug(emulatorLog) << "  POP: SP after=0x" << QString::number(m_state.regs.r[13], 16);
+            } else if (instrAddr >= 0x10000de0 && instrAddr <= 0x10000e30) {
+                qCDebug(emulatorLog) << "  POP: SP after=0x" << QString::number(m_state.regs.r[13], 16);
+            }
+        } else {
+            // PUSH - store to stack
+            uint32_t popcnt = __builtin_popcount(regs);
+            uint32_t count = popcnt + (includeLr ? 1 : 0);
+
+            // Debug: trace push/pop ONLY at the exact PUSH/POP instructions in runtime_run_initializers
+            qCDebug(emulatorLog) << "PUSH DBG: instrAddr=0x" << QString::number(instrAddr, 16) << " instr=0x" << QString::number(instr, 16)
+                << " SP before=0x" << QString::number(m_state.regs.r[13], 16)
+                << " regs=0x" << QString::number(regs, 16)
+                << " popcount=" << popcnt
+                << " includeLr=" << includeLr
+                << " count=" << count
+                << " isPop=" << isPop
+                << " LR=0x" << QString::number(m_state.regs.r[14], 16);
+
+            uint32_t addr = m_state.regs.r[13] - 4 * count;
+            m_state.regs.r[13] = addr;
+
+            for (int i = 7; i >= 0; --i) {
+                if (regs & (1 << i)) {
+                    m_memory->write32(addr, m_state.regs.r[i]);
+                    if (traceThis) {
+                        qCDebug(emulatorLog) << "  PUSH r" << i << " = 0x" << QString::number(m_state.regs.r[i], 16) << " to 0x" << QString::number(addr, 16);
+                    }
+                    addr += 4;
+                }
+            }
+            if (includeLr) {
+                m_memory->write32(addr, m_state.regs.r[14]);
+                if (traceThis) {
+                    qCDebug(emulatorLog) << "  PUSH LR = 0x" << QString::number(m_state.regs.r[14], 16) << " to 0x" << QString::number(addr, 16);
+                }
+            }
+            if (traceThis) {
+                qCDebug(emulatorLog) << "  PUSH: SP after=0x" << QString::number(m_state.regs.r[13], 16);
+            }
+        }
+    }
+
+    // LDM/STM (Load/Store Multiple)
+    void executeLdmStm(uint16_t instr) {
+        bool isLoad = (instr >> 11) & 1;  // Bit 11: L (1=LDM, 0=STM)
+        uint32_t rn = (instr >> 8) & 0x7; // Bits 10-8: base register
+        uint32_t regList = instr & 0xFF;  // Bits 7-0: register list
+
+        uint32_t addr = m_state.regs.r[rn];
+
+        if (isLoad) {
+            // LDMIA - Load Multiple Increment After
+            for (int i = 0; i < 8; ++i) {
+                if (regList & (1 << i)) {
+                    uint32_t val = m_memory->read32(addr);
+                    m_state.regs.r[i] = val;
+                    addr += 4;
+                }
+            }
+            // Writeback: update base register
+            m_state.regs.r[rn] = addr;
+        } else {
+            // STMIA - Store Multiple Increment After
+            for (int i = 0; i < 8; ++i) {
+                if (regList & (1 << i)) {
+                    m_memory->write32(addr, m_state.regs.r[i]);
+                    addr += 4;
+                }
+            }
+            // Writeback: update base register
+            m_state.regs.r[rn] = addr;
+        }
+    }
+
+    // BKPT
+    void executeBkpt(uint16_t instr) {
+        Q_UNUSED(instr);
+        m_state.halted = true;
+        qCWarning(emulatorLog) << "BKPT executed at PC:" << QString::number(m_state.regs.r[15] - 2, 16);
+    }
+
+    // SVC
+    void executeSvc(uint16_t instr) {
+        Q_UNUSED(instr);
+        // For now, just halt
+        m_state.halted = true;
+        qCWarning(emulatorLog) << "SVC executed at PC:" << QString::number(m_state.regs.r[15] - 2, 16);
+    }
+
+    void updateFlags(uint32_t result, bool carry) {
+        m_state.regs.xpsr &= ~(0xF << 28); // Clear N,Z,C,V
+        if (static_cast<int32_t>(result) < 0) m_state.regs.xpsr |= (1 << 31); // N
+        if (result == 0) m_state.regs.xpsr |= (1 << 30); // Z
+        if (carry) m_state.regs.xpsr |= (1 << 29); // C
+        // V not updated for simple ops
+    }
+
+    void updateFlagsAdd(uint32_t a, uint32_t b, uint32_t result) {
+        m_state.regs.xpsr &= ~(0xF << 28);
+        if (static_cast<int32_t>(result) < 0) m_state.regs.xpsr |= (1 << 31);
+        if (result == 0) m_state.regs.xpsr |= (1 << 30);
+        if (result < a) m_state.regs.xpsr |= (1 << 29);
+        if (((a ^ b) & (a ^ result)) & 0x80000000) m_state.regs.xpsr |= (1 << 28);
+    }
+
+    void updateFlagsSub(uint32_t a, uint32_t b, uint32_t result) {
+        m_state.regs.xpsr &= ~(0xF << 28);
+        if (static_cast<int32_t>(result) < 0) m_state.regs.xpsr |= (1 << 31);
+        if (result == 0) m_state.regs.xpsr |= (1 << 30);
+        if (a < b) m_state.regs.xpsr |= (1 << 29);
+        if (((a ^ b) & (a ^ result)) & 0x80000000) m_state.regs.xpsr |= (1 << 28);
+    }
+
+    void dumpTrace() const override {
+        qCDebug(emulatorLog) << "=== CPU Trace ===";
+        qCDebug(emulatorLog) << "PC: 0x" << QString::number(m_state.regs.r[15] & ~1u, 16);
+        qCDebug(emulatorLog) << "SP: 0x" << QString::number(m_state.regs.r[13], 16);
+        qCDebug(emulatorLog) << "LR: 0x" << QString::number(m_state.regs.r[14], 16);
+        qCDebug(emulatorLog) << "XPSR: 0x" << QString::number(m_state.regs.xpsr, 16);
+        qCDebug(emulatorLog) << "Cycles: " << m_cycleCount;
+        qCDebug(emulatorLog) << "Halted: " << m_state.halted;
+        for (int i = 0; i < 13; ++i) {
+            qCDebug(emulatorLog) << "R" << i << ": 0x" << QString::number(m_state.regs.r[i], 16);
+        }
+    }
+};
+
+// Factory function
+std::unique_ptr<Cpu> createCortexM0Plus(Memory* memory) {
+    return std::make_unique<CortexM0Plus>(memory);
+}
+
+} // namespace picolab
