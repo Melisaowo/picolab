@@ -17,7 +17,10 @@ class TestEmulatorMvpDebug : public QObject {
 private slots:
     void testLoadRealElfAndReadMpu6050WhoAmI() {
         Emulator emu;
-        QString elfPath = "/home/picolab/picolab-build/bin/fixtures/firmware_mvp.elf";
+        QString elfPath = QFINDTESTDATA("fixtures/firmware_mvp.elf");
+        if (elfPath.isEmpty()) {
+            elfPath = QString(TEST_SOURCE_DIR) + "/fixtures/firmware_mvp.elf";
+        }
         QVERIFY2(QFile::exists(elfPath), qPrintable("ELF not found at: " + elfPath));
 
         bool loaded = emu.loadFirmware(elfPath);
