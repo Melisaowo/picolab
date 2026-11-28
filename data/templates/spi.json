@@ -1,0 +1,19 @@
+{
+  "id": "spi",
+  "name": "SPI",
+  "description": "SPI communication for high-speed devices",
+  "category": "Communication",
+  "tags": ["spi", "display", "sdcard", "flash"],
+  "files": [
+    {
+      "path": "CMakeLists.txt",
+      "content": "cmake_minimum_required(VERSION 3.13)\n\ninclude(pico_sdk_import.cmake)\n\nproject({{PROJECT_NAME}} C CXX ASM)\nset(CMAKE_C_STANDARD 11)\n\npico_sdk_init()\n\nadd_executable({{PROJECT_NAME}}\n    src/main.c\n)\n\ntarget_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_spi)\n\npico_add_extra_outputs({{PROJECT_NAME}})\n",
+      "executable": false
+    },
+    {
+      "path": "src/main.c",
+      "content": "/**\n * @file main.c\n * @brief SPI example - Basic communication\n */\n\n#include \"pico/stdlib.h\"\n#include \"hardware/spi.h\"\n\n#define SPI_PORT spi0\n#define PIN_MISO 16\n#define PIN_CS   17\n#define PIN_SCK  18\n#define PIN_MOSI 19\n\nint main() {\n    stdio_init_all();\n\n    spi_init(SPI_PORT, 1000000);\n    gpio_set_function(PIN_MISO, GPIO_FUNC_SPI);\n    gpio_set_function(PIN_SCK,  GPIO_FUNC_SPI);\n    gpio_set_function(PIN_MOSI, GPIO_FUNC_SPI);\n    gpio_init(PIN_CS);\n    gpio_set_dir(PIN_CS, GPIO_OUT);\n    gpio_put(PIN_CS, 1);\n\n    uint8_t tx_data[] = {0x01, 0x02, 0x03, 0x04};\n    uint8_t rx_data[4];\n\n    while (true) {\n        gpio_put(PIN_CS, 0);\n        spi_write_read_blocking(SPI_PORT, tx_data, rx_data, 4);\n        gpio_put(PIN_CS, 1);\n\n        printf(\"SPI transaction complete\\n\");\n        sleep_ms(1000);\n    }\n\n    return 0;\n}\n",
+      "executable": false
+    }
+  ]
+}

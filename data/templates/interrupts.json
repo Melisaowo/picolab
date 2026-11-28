@@ -1,0 +1,19 @@
+{
+  "id": "interrupts",
+  "name": "Interrupts",
+  "description": "GPIO interrupt handling",
+  "category": "Advanced",
+  "tags": ["interrupt", "gpio", "callback", "event"],
+  "files": [
+    {
+      "path": "CMakeLists.txt",
+      "content": "cmake_minimum_required(VERSION 3.13)\n\ninclude(pico_sdk_import.cmake)\n\nproject({{PROJECT_NAME}} C CXX ASM)\nset(CMAKE_C_STANDARD 11)\n\npico_sdk_init()\n\nadd_executable({{PROJECT_NAME}}\n    src/main.c\n)\n\ntarget_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_gpio hardware_irq)\n\npico_add_extra_outputs({{PROJECT_NAME}})\n",
+      "executable": false
+    },
+    {
+      "path": "src/main.c",
+      "content": "/**\n * @file main.c\n * @brief GPIO interrupt example\n */\n\n#include \"pico/stdlib.h\"\n#include \"hardware/gpio.h\"\n#include \"hardware/irq.h\"\n\n#define BUTTON_PIN 14\n#define LED_PIN 25\n\nvolatile uint32_t interrupt_count = 0;\n\nvoid gpio_callback(uint gpio, uint32_t events) {\n    interrupt_count++;\n    gpio_put(LED_PIN, interrupt_count % 2);\n}\n\nint main() {\n    stdio_init_all();\n\n    gpio_init(LED_PIN);\n    gpio_set_dir(LED_PIN, GPIO_OUT);\n\n    gpio_init(BUTTON_PIN);\n    gpio_set_dir(BUTTON_PIN, GPIO_IN);\n    gpio_pull_up(BUTTON_PIN);\n\n    gpio_set_irq_enabled_with_callback(BUTTON_PIN, GPIO_IRQ_EDGE_FALL, true, &gpio_callback);\n\n    printf(\"Interrupt example running. Press button on GP%d\\n\", BUTTON_PIN);\n\n    while (true) {\n        printf(\"Interrupt count: %lu\\n\", interrupt_count);\n        sleep_ms(1000);\n    }\n\n    return 0;\n}\n",
+      "executable": false
+    }
+  ]
+}

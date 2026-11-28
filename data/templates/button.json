@@ -1,0 +1,19 @@
+{
+  "id": "button",
+  "name": "Button Input",
+  "description": "Read button state with debouncing",
+  "category": "Basic",
+  "tags": ["gpio", "button", "input", "interrupt"],
+  "files": [
+    {
+      "path": "CMakeLists.txt",
+      "content": "cmake_minimum_required(VERSION 3.13)\n\ninclude(pico_sdk_import.cmake)\n\nproject({{PROJECT_NAME}} C CXX ASM)\nset(CMAKE_C_STANDARD 11)\n\npico_sdk_init()\n\nadd_executable({{PROJECT_NAME}}\n    src/main.c\n)\n\ntarget_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_gpio)\n\npico_add_extra_outputs({{PROJECT_NAME}})\n",
+      "executable": false
+    },
+    {
+      "path": "src/main.c",
+      "content": "/**\n * @file main.c\n * @brief Button input example with debouncing\n */\n\n#include \"pico/stdlib.h\"\n#include \"hardware/gpio.h\"\n\n#define BUTTON_PIN 14\n#define LED_PIN 25\n\n// Simple debounce\nbool button_pressed(uint pin) {\n    if (!gpio_get(pin)) return false;\n    sleep_ms(20);\n    return gpio_get(pin);\n}\n\nint main() {\n    stdio_init_all();\n\n    gpio_init(BUTTON_PIN);\n    gpio_set_dir(BUTTON_PIN, GPIO_IN);\n    gpio_pull_up(BUTTON_PIN);\n\n    gpio_init(LED_PIN);\n    gpio_set_dir(LED_PIN, GPIO_OUT);\n\n    bool led_state = false;\n\n    while (true) {\n        if (button_pressed(BUTTON_PIN)) {\n            led_state = !led_state;\n            gpio_put(LED_PIN, led_state);\n\n            // Wait for release\n            while (gpio_get(BUTTON_PIN) == 0) {\n                sleep_ms(10);\n            }\n        }\n        sleep_ms(10);\n    }\n\n    return 0;\n}\n",
+      "executable": false
+    }
+  ]
+}

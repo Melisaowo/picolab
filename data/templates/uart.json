@@ -1,0 +1,19 @@
+{
+  "id": "uart",
+  "name": "UART",
+  "description": "Serial communication with external devices",
+  "category": "Communication",
+  "tags": ["uart", "serial", "gps", "bluetooth"],
+  "files": [
+    {
+      "path": "CMakeLists.txt",
+      "content": "cmake_minimum_required(VERSION 3.13)\n\ninclude(pico_sdk_import.cmake)\n\nproject({{PROJECT_NAME}} C CXX ASM)\nset(CMAKE_C_STANDARD 11)\n\npico_sdk_init()\n\nadd_executable({{PROJECT_NAME}}\n    src/main.c\n)\n\ntarget_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_uart)\n\npico_add_extra_outputs({{PROJECT_NAME}})\n",
+      "executable": false
+    },
+    {
+      "path": "src/main.c",
+      "content": "/**\n * @file main.c\n * @brief UART example - Echo received data\n */\n\n#include \"pico/stdlib.h\"\n#include \"hardware/uart.h\"\n\n#define UART_ID uart0\n#define BAUD_RATE 115200\n#define UART_TX_PIN 0\n#define UART_RX_PIN 1\n\nint main() {\n    stdio_init_all();\n\n    uart_init(UART_ID, BAUD_RATE);\n    gpio_set_function(UART_TX_PIN, GPIO_FUNC_UART);\n    gpio_set_function(UART_RX_PIN, GPIO_FUNC_UART);\n\n    printf(\"UART initialized at %d baud\\n\", BAUD_RATE);\n\n    while (true) {\n        if (uart_is_readable(UART_ID)) {\n            uint8_t ch = uart_getc(UART_ID);\n            uart_putc(UART_ID, ch);\n            printf(\"Echoed: 0x%02X\\n\", ch);\n        }\n    }\n\n    return 0;\n}\n",
+      "executable": false
+    }
+  ]
+}

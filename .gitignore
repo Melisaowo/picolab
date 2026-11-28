@@ -1,6 +1,8 @@
-# Build directories
-build/
-build-*/
+# Build directories (root-anchored: src/build/ and tests/build/ are source
+# modules and must stay tracked)
+/build/
+/build-*/
+tests/emulator/fixtures/*/build/
 
 # CMake
 CMakeCache.txt
@@ -129,4 +131,5 @@ docs/latex/
 *.msi
 
 # Local config (user-specific)
-data/
+# Runtime clones only (data/templates must ship with the repo)
+data/pico-sdk/

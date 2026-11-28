@@ -1,0 +1,29 @@
+{
+  "id": "mpu6050",
+  "name": "MPU6050 Sensor",
+  "description": "Read accelerometer and gyroscope data via I2C",
+  "category": "Sensors",
+  "tags": ["mpu6050", "imu", "accelerometer", "gyroscope", "i2c"],
+  "files": [
+    {
+      "path": "CMakeLists.txt",
+      "content": "cmake_minimum_required(VERSION 3.13)\n\ninclude(pico_sdk_import.cmake)\n\nproject({{PROJECT_NAME}} C CXX ASM)\nset(CMAKE_C_STANDARD 11)\n\npico_sdk_init()\n\nadd_executable({{PROJECT_NAME}}\n    src/main.c\n    src/mpu6050.c\n)\n\ntarget_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_i2c)\n\npico_add_extra_outputs({{PROJECT_NAME}})\n",
+      "executable": false
+    },
+    {
+      "path": "src/mpu6050.h",
+      "content": "#ifndef MPU6050_H\n#define MPU6050_H\n\n#include <stdint.h>\n#include \"pico/stdlib.h\"\n#include \"hardware/i2c.h\"\n\n#define MPU6050_ADDR 0x68\n\n#define MPU6050_WHO_AM_I     0x75\n#define MPU6050_PWR_MGMT_1   0x6B\n#define MPU6050_ACCEL_XOUT_H 0x3B\n#define MPU6050_GYRO_XOUT_H  0x43\n\ntypedef struct {\n    int16_t x, y, z;\n} mpu6050_vec3_t;\n\nbool mpu6050_init(i2c_inst_t* i2c);\nbool mpu6050_read_accel(i2c_inst_t* i2c, mpu6050_vec3_t* accel);\nbool mpu6050_read_gyro(i2c_inst_t* i2c, mpu6050_vec3_t* gyro);\nbool mpu6050_read_temp(i2c_inst_t* i2c, float* temp_c);\n\n#endif\n",
+      "executable": false
+    },
+    {
+      "path": "src/mpu6050.c",
+      "content": "#include \"mpu6050.h\"\n\nbool mpu6050_init(i2c_inst_t* i2c) {\n    uint8_t buf[2];\n\n    // Check WHO_AM_I\n    buf[0] = MPU6050_WHO_AM_I;\n    i2c_write_blocking(i2c, MPU6050_ADDR, buf, 1, true);\n    i2c_read_blocking(i2c, MPU6050_ADDR, buf, 1, false);\n    if (buf[0] != 0x68) return false;\n\n    // Wake up\n    buf[0] = MPU6050_PWR_MGMT_1;\n    buf[1] = 0x00;\n    i2c_write_blocking(i2c, MPU6050_ADDR, buf, 2, false);\n\n    return true;\n}\n\nbool mpu6050_read_accel(i2c_inst_t* i2c, mpu6050_vec3_t* accel) {\n    uint8_t reg = MPU6050_ACCEL_XOUT_H;\n    uint8_t data[6];\n    i2c_write_blocking(i2c, MPU6050_ADDR, &reg, 1, true);\n    i2c_read_blocking(i2c, MPU6050_ADDR, data, 6, false);\n\n    accel->x = (int16_t)((data[0] << 8) | data[1]);\n    accel->y = (int16_t)((data[2] << 8) | data[3]);\n    accel->z = (int16_t)((data[4] << 8) | data[5]);\n    return true;\n}\n\nbool mpu6050_read_gyro(i2c_inst_t* i2c, mpu6050_vec3_t* gyro) {\n    uint8_t reg = MPU6050_GYRO_XOUT_H;\n    uint8_t data[6];\n    i2c_write_blocking(i2c, MPU6050_ADDR, &reg, 1, true);\n    i2c_read_blocking(i2c, MPU6050_ADDR, data, 6, false);\n\n    gyro->x = (int16_t)((data[0] << 8) | data[1]);\n    gyro->y = (int16_t)((data[2] << 8) | data[3]);\n    gyro->z = (int16_t)((data[4] << 8) | data[5]);\n    return true;\n}\n\nbool mpu6050_read_temp(i2c_inst_t* i2c, float* temp_c) {\n    uint8_t reg = 0x41;\n    uint8_t data[2];\n    i2c_write_blocking(i2c, MPU6050_ADDR, &reg, 1, true);\n    i2c_read_blocking(i2c, MPU6050_ADDR, data, 2, false);\n\n    int16_t raw = (int16_t)((data[0] << 8) | data[1]);\n    *temp_c = (raw / 340.0f) + 36.53f;\n    return true;\n}\n",
+      "executable": false
+    },
+    {
+      "path": "src/main.c",
+      "content": "/**\n * @file main.c\n * @brief MPU6050 accelerometer/gyroscope reader\n */\n\n#include \"pico/stdlib.h\"\n#include \"hardware/i2c.h\"\n#include \"mpu6050.h\"\n\n#define I2C_PORT i2c0\n#define SDA_PIN 4\n#define SCL_PIN 5\n\nint main() {\n    stdio_init_all();\n\n    i2c_init(I2C_PORT, 400000);\n    gpio_set_function(SDA_PIN, GPIO_FUNC_I2C);\n    gpio_set_function(SCL_PIN, GPIO_FUNC_I2C);\n    gpio_pull_up(SDA_PIN);\n    gpio_pull_up(SCL_PIN);\n\n    if (!mpu6050_init(I2C_PORT)) {\n        printf(\"MPU6050 not found!\\n\");\n        return 1;\n    }\n\n    printf(\"MPU6050 initialized\\n\");\n\n    mpu6050_vec3_t accel, gyro;\n    float temp;\n\n    while (true) {\n        mpu6050_read_accel(I2C_PORT, &accel);\n        mpu6050_read_gyro(I2C_PORT, &gyro);\n        mpu6050_read_temp(I2C_PORT, &temp);\n\n        printf(\"Accel: %d %d %d | Gyro: %d %d %d | Temp: %.1f°C\\n\",\n               accel.x, accel.y, accel.z,\n               gyro.x, gyro.y, gyro.z,\n               temp);\n\n        sleep_ms(100);\n    }\n\n    return 0;\n}\n",
+      "executable": false
+    }
+  ]
+}

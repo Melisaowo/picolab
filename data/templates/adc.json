@@ -1,0 +1,19 @@
+{
+  "id": "adc",
+  "name": "ADC",
+  "description": "Analog to Digital Conversion for sensor reading",
+  "category": "Peripherals",
+  "tags": ["adc", "analog", "sensor", "temperature"],
+  "files": [
+    {
+      "path": "CMakeLists.txt",
+      "content": "cmake_minimum_required(VERSION 3.13)\n\ninclude(pico_sdk_import.cmake)\n\nproject({{PROJECT_NAME}} C CXX ASM)\nset(CMAKE_C_STANDARD 11)\n\npico_sdk_init()\n\nadd_executable({{PROJECT_NAME}}\n    src/main.c\n)\n\ntarget_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_adc)\n\npico_add_extra_outputs({{PROJECT_NAME}})\n",
+      "executable": false
+    },
+    {
+      "path": "src/main.c",
+      "content": "/**\n * @file main.c\n * @brief ADC example - Read internal temperature sensor\n */\n\n#include \"pico/stdlib.h\"\n#include \"hardware/adc.h\"\n\nint main() {\n    stdio_init_all();\n\n    adc_init();\n    adc_set_temp_sensor_enabled(true);\n    adc_select_input(4);  // Temperature sensor is on ADC channel 4\n\n    const float conversion_factor = 3.3f / (1 << 12);\n\n    while (true) {\n        uint16_t raw = adc_read();\n        float voltage = raw * conversion_factor;\n        float temp_c = 27.0f - (voltage - 0.706f) / 0.001721f;\n\n        printf(\"Raw: %u, Voltage: %.3fV, Temp: %.1f°C\\n\", raw, voltage, temp_c);\n        sleep_ms(1000);\n    }\n\n    return 0;\n}\n",
+      "executable": false
+    }
+  ]
+}
