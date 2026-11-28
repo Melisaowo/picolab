@@ -1,0 +1,19 @@
+{
+  "id": "gpio_output",
+  "name": "GPIO Output",
+  "description": "Control multiple GPIO pins as outputs",
+  "category": "Basic",
+  "tags": ["gpio", "output", "multiple"],
+  "files": [
+    {
+      "path": "CMakeLists.txt",
+      "content": "cmake_minimum_required(VERSION 3.13)\n\ninclude(pico_sdk_import.cmake)\n\nproject({{PROJECT_NAME}} C CXX ASM)\nset(CMAKE_C_STANDARD 11)\n\npico_sdk_init()\n\nadd_executable({{PROJECT_NAME}}\n    src/main.c\n)\n\ntarget_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_gpio)\n\npico_add_extra_outputs({{PROJECT_NAME}})\n",
+      "executable": false
+    },
+    {
+      "path": "src/main.c",
+      "content": "/**\n * @file main.c\n * @brief Multiple GPIO output control\n */\n\n#include \"pico/stdlib.h\"\n#include \"hardware/gpio.h\"\n\n#define PIN_COUNT 8\nconst uint pins[PIN_COUNT] = {0, 1, 2, 3, 4, 5, 6, 7};\n\nint main() {\n    stdio_init_all();\n\n    for (int i = 0; i < PIN_COUNT; i++) {\n        gpio_init(pins[i]);\n        gpio_set_dir(pins[i], GPIO_OUT);\n        gpio_put(pins[i], 0);\n    }\n\n    int current = 0;\n    while (true) {\n        // Turn off previous\n        gpio_put(pins[current], 0);\n        current = (current + 1) % PIN_COUNT;\n        // Turn on current\n        gpio_put(pins[current], 1);\n        sleep_ms(100);\n    }\n\n    return 0;\n}\n",
+      "executable": false
+    }
+  ]
+}

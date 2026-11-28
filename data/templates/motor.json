@@ -1,0 +1,19 @@
+{
+  "id": "motor",
+  "name": "Motor Control",
+  "description": "DC motor control with H-bridge and PWM",
+  "category": "Robotics",
+  "tags": ["motor", "dc", "h-bridge", "pwm", "robotics"],
+  "files": [
+    {
+      "path": "CMakeLists.txt",
+      "content": "cmake_minimum_required(VERSION 3.13)\n\ninclude(pico_sdk_import.cmake)\n\nproject({{PROJECT_NAME}} C CXX ASM)\nset(CMAKE_C_STANDARD 11)\n\npico_sdk_init()\n\nadd_executable({{PROJECT_NAME}}\n    src/main.c\n)\n\ntarget_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_pwm hardware_gpio)\n\npico_add_extra_outputs({{PROJECT_NAME}})\n",
+      "executable": false
+    },
+    {
+      "path": "src/main.c",
+      "content": "/**\n * @file main.c\n * @brief DC Motor control with H-bridge\n */\n\n#include \"pico/stdlib.h\"\n#include \"hardware/pwm.h\"\n#include \"hardware/gpio.h\"\n\n#define MOTOR_IN1 10\n#define MOTOR_IN2 11\n#define MOTOR_PWM 12  // PWM capable pin\n\nvoid motor_init() {\n    gpio_init(MOTOR_IN1);\n    gpio_init(MOTOR_IN2);\n    gpio_set_dir(MOTOR_IN1, GPIO_OUT);\n    gpio_set_dir(MOTOR_IN2, GPIO_OUT);\n\n    gpio_set_function(MOTOR_PWM, GPIO_FUNC_PWM);\n    uint slice = pwm_gpio_to_slice_num(MOTOR_PWM);\n    pwm_config config = pwm_get_default_config();\n    pwm_config_set_wrap(&config, 1000);\n    pwm_init(slice, &config, true);\n}\n\nvoid motor_forward(uint16_t speed) {\n    gpio_put(MOTOR_IN1, 1);\n    gpio_put(MOTOR_IN2, 0);\n    pwm_set_gpio_level(MOTOR_PWM, speed);\n}\n\nvoid motor_backward(uint16_t speed) {\n    gpio_put(MOTOR_IN1, 0);\n    gpio_put(MOTOR_IN2, 1);\n    pwm_set_gpio_level(MOTOR_PWM, speed);\n}\n\nvoid motor_stop() {\n    gpio_put(MOTOR_IN1, 0);\n    gpio_put(MOTOR_IN2, 0);\n    pwm_set_gpio_level(MOTOR_PWM, 0);\n}\n\nint main() {\n    stdio_init_all();\n    motor_init();\n\n    while (true) {\n        printf(\"Forward\\n\");\n        motor_forward(500);\n        sleep_ms(2000);\n\n        printf(\"Stop\\n\");\n        motor_stop();\n        sleep_ms(500);\n\n        printf(\"Backward\\n\");\n        motor_backward(500);\n        sleep_ms(2000);\n\n        printf(\"Stop\\n\");\n        motor_stop();\n        sleep_ms(500);\n    }\n\n    return 0;\n}\n",
+      "executable": false
+    }
+  ]
+}

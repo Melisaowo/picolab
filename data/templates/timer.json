@@ -1,0 +1,19 @@
+{
+  "id": "timer",
+  "name": "Timer",
+  "description": "Hardware timer for precise timing",
+  "category": "Peripherals",
+  "tags": ["timer", "alarm", "periodic", "interrupt"],
+  "files": [
+    {
+      "path": "CMakeLists.txt",
+      "content": "cmake_minimum_required(VERSION 3.13)\n\ninclude(pico_sdk_import.cmake)\n\nproject({{PROJECT_NAME}} C CXX ASM)\nset(CMAKE_C_STANDARD 11)\n\npico_sdk_init()\n\nadd_executable({{PROJECT_NAME}}\n    src/main.c\n)\n\ntarget_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_timer)\n\npico_add_extra_outputs({{PROJECT_NAME}})\n",
+      "executable": false
+    },
+    {
+      "path": "src/main.c",
+      "content": "/**\n * @file main.c\n * @brief Timer alarm example\n */\n\n#include \"pico/stdlib.h\"\n#include \"hardware/timer.h\"\n\nvolatile bool timer_fired = false;\n\nint64_t alarm_callback(alarm_id_t id, void* user_data) {\n    timer_fired = true;\n    return 0;\n}\n\nint main() {\n    stdio_init_all();\n\n    alarm_id_t alarm_id = add_alarm_in_ms(1000, alarm_callback, NULL, false);\n\n    printf(\"Timer started, waiting for alarm...\\n\");\n\n    while (true) {\n        if (timer_fired) {\n            printf(\"Timer fired!\\n\");\n            timer_fired = false;\n            alarm_id = add_alarm_in_ms(1000, alarm_callback, NULL, false);\n        }\n        sleep_ms(10);\n    }\n\n    return 0;\n}\n",
+      "executable": false
+    }
+  ]
+}

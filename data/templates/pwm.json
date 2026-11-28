@@ -1,0 +1,19 @@
+{
+  "id": "pwm",
+  "name": "PWM",
+  "description": "Pulse Width Modulation for LED brightness or motor control",
+  "category": "Peripherals",
+  "tags": ["pwm", "led", "motor", "analog"],
+  "files": [
+    {
+      "path": "CMakeLists.txt",
+      "content": "cmake_minimum_required(VERSION 3.13)\n\ninclude(pico_sdk_import.cmake)\n\nproject({{PROJECT_NAME}} C CXX ASM)\nset(CMAKE_C_STANDARD 11)\n\npico_sdk_init()\n\nadd_executable({{PROJECT_NAME}}\n    src/main.c\n)\n\ntarget_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_pwm)\n\npico_add_extra_outputs({{PROJECT_NAME}})\n",
+      "executable": false
+    },
+    {
+      "path": "src/main.c",
+      "content": "/**\n * @file main.c\n * @brief PWM example - LED brightness control\n */\n\n#include \"pico/stdlib.h\"\n#include \"hardware/pwm.h\"\n\n#define PWM_PIN 15  // GPIO 15 supports PWM\n#define PWM_FREQ_HZ 1000\n\nint main() {\n    stdio_init_all();\n\n    // Setup PWM\n    gpio_set_function(PWM_PIN, GPIO_FUNC_PWM);\n    uint slice_num = pwm_gpio_to_slice_num(PWM_PIN);\n\n    // Set frequency\n    pwm_config config = pwm_get_default_config();\n    pwm_config_set_clkdiv(&config, 125.0f / (PWM_FREQ_HZ * 256.0f));\n    pwm_init(slice_num, &config, true);\n\n    uint16_t level = 0;\n    int direction = 1;\n\n    while (true) {\n        pwm_set_gpio_level(PWM_PIN, level);\n\n        if (direction > 0) {\n            level += 10;\n            if (level >= 255) direction = -1;\n        } else {\n            level -= 10;\n            if (level <= 0) direction = 1;\n        }\n\n        sleep_ms(20);\n    }\n\n    return 0;\n}\n",
+      "executable": false
+    }
+  ]
+}

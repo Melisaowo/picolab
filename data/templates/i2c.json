@@ -1,0 +1,19 @@
+{
+  "id": "i2c",
+  "name": "I2C",
+  "description": "I2C communication with external devices",
+  "category": "Communication",
+  "tags": ["i2c", "sensor", "mpu6050", "eeprom"],
+  "files": [
+    {
+      "path": "CMakeLists.txt",
+      "content": "cmake_minimum_required(VERSION 3.13)\n\ninclude(pico_sdk_import.cmake)\n\nproject({{PROJECT_NAME}} C CXX ASM)\nset(CMAKE_C_STANDARD 11)\n\npico_sdk_init()\n\nadd_executable({{PROJECT_NAME}}\n    src/main.c\n)\n\ntarget_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_i2c)\n\npico_add_extra_outputs({{PROJECT_NAME}})\n",
+      "executable": false
+    },
+    {
+      "path": "src/main.c",
+      "content": "/**\n * @file main.c\n * @brief I2C example - Scan for devices\n */\n\n#include \"pico/stdlib.h\"\n#include \"hardware/i2c.h\"\n\n#define I2C_PORT i2c0\n#define SDA_PIN 4\n#define SCL_PIN 5\n#define BAUD_RATE 100000\n\nint main() {\n    stdio_init_all();\n\n    i2c_init(I2C_PORT, BAUD_RATE);\n    gpio_set_function(SDA_PIN, GPIO_FUNC_I2C);\n    gpio_set_function(SCL_PIN, GPIO_FUNC_I2C);\n    gpio_pull_up(SDA_PIN);\n    gpio_pull_up(SCL_PIN);\n\n    printf(\"Scanning I2C bus...\\n\");\n\n    for (uint8_t addr = 0x08; addr < 0x78; addr++) {\n        int ret = i2c_write_blocking(I2C_PORT, addr, NULL, 0, false);\n        if (ret >= 0) {\n            printf(\"Found device at 0x%02X\\n\", addr);\n        }\n        sleep_ms(1);\n    }\n\n    printf(\"Scan complete.\\n\");\n\n    while (true) {\n        sleep_ms(1000);\n    }\n\n    return 0;\n}\n",
+      "executable": false
+    }
+  ]
+}
