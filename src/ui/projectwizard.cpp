@@ -411,7 +411,11 @@ BoardSelectionPage::BoardSelectionPage(ProjectWizard* wizard)
     onBoardChanged(0);
 
     setLayout(layout);
-    registerField("boardType*", this, "boardType");
+    // Register with the change signal so the wizard re-evaluates Next
+    // Note: no "*" (mandatory) marker - the field always holds the combo's
+    // current value; the mandatory check misbehaves for property-only fields
+    // and left Next permanently disabled.
+    registerField("boardType", this, "boardType", SIGNAL(boardTypeChanged()));
 }
 
 void BoardSelectionPage::onBoardChanged(int index) {
@@ -422,6 +426,7 @@ void BoardSelectionPage::onBoardChanged(int index) {
     if (m_boardType != boardId) {
         m_boardType = boardId;
         emit boardTypeChanged();
+        emit completeChanged();
     }
 
     QLabel* infoLabel = m_wizard->m_boardCombo->property("infoLabel").value<QLabel*>();
