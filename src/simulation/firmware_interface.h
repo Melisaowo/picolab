@@ -81,6 +81,13 @@ public:
     void setTargetAltitude(float altitude);
     void setThrottle(float throttle);
 
+    // Direct control conveniences for the example simulation. A real ground
+    // station reaches these states through MAVLink commands; these exist so
+    // the example can be driven from PicoLab's Emulate menu.
+    void setArmed(bool armed);
+    void setFlightMode(FlightMode mode);
+    void setTimeScale(double scale); // 1.0 = real time
+
     // Current state accessors
     FlightMode flightMode() const { return m_flightMode; }
     bool armed() const { return m_armed; }
@@ -118,6 +125,7 @@ private:
     FlightMode m_flightMode = FlightMode::MANUAL;
     bool m_armed = false;
     bool m_rcConnected = false;
+    double m_timeScale = 1.0;
 
     // RC input (normalized -1..1)
     float m_rcRoll = 0.0f;

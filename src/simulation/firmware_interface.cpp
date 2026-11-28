@@ -133,10 +133,29 @@ void FirmwareInterface::setThrottle(float throttle) {
     m_throttle = std::clamp(throttle, 0.0f, 1.0f);
 }
 
+void FirmwareInterface::setArmed(bool armed) {
+    if (m_armed == armed) return;
+    m_armed = armed;
+    if (!armed) {
+        m_motorCommands.fill(0.0f);
+    }
+    emit armedChanged(m_armed);
+}
+
+void FirmwareInterface::setFlightMode(FlightMode mode) {
+    if (m_flightMode == mode) return;
+    m_flightMode = mode;
+    emit flightModeChanged(m_flightMode);
+}
+
+void FirmwareInterface::setTimeScale(double scale) {
+    m_timeScale = std::clamp(scale, 0.05, 10.0);
+}
+
 void FirmwareInterface::onControlLoop() {
     // Get physics state
     auto state = m_physicsEngine->state();
-    double dt = 1.0 / 400.0; // 400Hz
+    double dt = m_timeScale / 400.0; // 400Hz time slice (scaled by sim speed)
 
     // Process RC input
     processRcInput();

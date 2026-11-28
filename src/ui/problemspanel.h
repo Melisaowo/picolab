@@ -3,6 +3,7 @@
 #include <QTreeWidget>
 #include <QMenu>
 #include <QAction>
+#include "buildparser.h"
 
 namespace picolab {
 
@@ -29,6 +30,7 @@ public:
     ~ProblemsPanel() override;
 
     void addProblem(const Problem& problem);
+    void addProblem(const BuildParser::ParsedMessage& msg); // From build parser
     void clearProblems();
     void setProblems(const QList<Problem>& problems);
 
@@ -52,6 +54,7 @@ private:
     void setupContextMenu();
     QTreeWidgetItem* createProblemItem(const Problem& problem);
     QIcon iconForType(ProblemType type) const;
+    Problem convertFromParsedMessage(const BuildParser::ParsedMessage& msg) const;
 
     QMenu* m_contextMenu = nullptr;
     QAction* m_goToAction = nullptr;

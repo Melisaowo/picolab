@@ -77,6 +77,7 @@ public:
         struct Binding {
             QString netName;
             IoCallback callback;
+            uint32_t lastValue = 0; // Last value driven/observed on this net
         };
         QMap<uint32_t, Binding> m_gpioBindings;
         QMap<QString, Binding> m_i2cBindings;

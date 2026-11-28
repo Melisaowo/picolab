@@ -1,9 +1,11 @@
 #include "editormanager.h"
 #include "editor.h"
+#include "editorwidget.h"
 #include "config.h"
 #include "logger.h"
 #include <QFileInfo>
 #include <QDir>
+#include <QTextCursor>
 
 namespace picolab {
 
@@ -155,6 +157,19 @@ void EditorManager::applySettingsToAll(const Config::EditorSettings& settings) {
 void EditorManager::updateCurrentEditor() {
     if (!m_currentEditor && !m_editors.empty()) {
         setCurrentEditor(m_editors.back().get());
+    }
+}
+
+void EditorManager::openFileAtLine(const QString& filePath, int line, int column) {
+    Editor* editor = openFile(filePath);
+    if (editor && editor->widget()) {
+        editor->widget()->goToLine(line);
+        if (column > 0) {
+            QTextCursor cursor = editor->widget()->textCursor();
+            cursor.setPosition(cursor.position() + column - 1);
+            editor->widget()->setTextCursor(cursor);
+        }
+        setCurrentEditor(editor);
     }
 }
 

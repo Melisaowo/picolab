@@ -1,8 +1,10 @@
 #include "projecttemplate.h"
 #include "logger.h"
+#include "core/paths.h"
 #include <QFile>
 #include <QDir>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QRegularExpression>
 
 namespace picolab {
@@ -94,18 +96,72 @@ QString ProjectTemplate::substituteVariables(const QString& text, const QJsonObj
 std::vector<std::unique_ptr<ProjectTemplate>> ProjectTemplate::builtInTemplates() {
     std::vector<std::unique_ptr<ProjectTemplate>> templates;
 
-    // Blink LED Template
-    {
-        TemplateInfo info;
-        info.id = "blink";
-        info.name = "Blink LED";
-        info.description = "Simple LED blink example using GPIO";
-        info.category = "Basic";
-        info.tags = {"gpio", "led", "beginner"};
+    // Try to load templates from external JSON files first
+    QString templatesDir = Paths::dataDir() + "/templates";
+    QDir dir(templatesDir);
+    if (dir.exists()) {
+        QStringList filters;
+        filters << "*.json";
+        QFileInfoList files = dir.entryInfoList(filters, QDir::Files | QDir::Readable);
+        for (const QFileInfo& fileInfo : files) {
+            QFile file(fileInfo.absoluteFilePath());
+            if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                qWarning() << "Failed to open template file:" << fileInfo.absoluteFilePath();
+                continue;
+            }
 
-        auto tmpl = std::make_unique<ProjectTemplate>(info);
+            QByteArray data = file.readAll();
+            file.close();
 
-        tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
+            QJsonParseError error;
+            QJsonDocument doc = QJsonDocument::fromJson(data, &error);
+            if (error.error != QJsonParseError::NoError) {
+                qWarning() << "Failed to parse template JSON:" << fileInfo.absoluteFilePath() << error.errorString();
+                continue;
+            }
+
+            QJsonObject obj = doc.object();
+            TemplateInfo info;
+            info.id = obj["id"].toString();
+            info.name = obj["name"].toString();
+            info.description = obj["description"].toString();
+            info.category = obj["category"].toString();
+            QJsonArray tagsArray = obj["tags"].toArray();
+            for (const QJsonValue& tagVal : tagsArray) {
+                info.tags.append(tagVal.toString());
+            }
+            info.iconPath = obj["iconPath"].toString();
+
+            auto tmpl = std::make_unique<ProjectTemplate>(info);
+
+            QJsonArray filesArray = obj["files"].toArray();
+            for (const QJsonValue& fileVal : filesArray) {
+                QJsonObject fileObj = fileVal.toObject();
+                FileTemplate ft;
+                ft.path = fileObj["path"].toString();
+                ft.content = fileObj["content"].toString();
+                ft.executable = fileObj["executable"].toBool(false);
+                tmpl->addFile(ft);
+            }
+
+            templates.push_back(std::move(tmpl));
+        }
+    }
+
+    // If no templates loaded from files, fall back to built-in defaults
+    if (templates.empty()) {
+        // Blink LED Template
+        {
+            TemplateInfo info;
+            info.id = "blink";
+            info.name = "Blink LED";
+            info.description = "Simple LED blink example using GPIO";
+            info.category = "Basic";
+            info.tags = {"gpio", "led", "beginner"};
+
+            auto tmpl = std::make_unique<ProjectTemplate>(info);
+
+            tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
 
 include(pico_sdk_import.cmake)
 
@@ -124,7 +180,7 @@ target_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_gpio)
 pico_add_extra_outputs({{PROJECT_NAME}})
 )"});
 
-        tmpl->addFile({"src/main.c", R"(/**
+            tmpl->addFile({"src/main.c", R"(/**
  * @file main.c
  * @brief Blink LED example for Raspberry Pi Pico
  */
@@ -151,21 +207,21 @@ int main() {
 }
 )"});
 
-        templates.push_back(std::move(tmpl));
-    }
+            templates.push_back(std::move(tmpl));
+        }
 
-    // Button Input Template
-    {
-        TemplateInfo info;
-        info.id = "button";
-        info.name = "Button Input";
-        info.description = "Read button state with debouncing";
-        info.category = "Basic";
-        info.tags = {"gpio", "button", "input", "interrupt"};
+        // Button Input Template
+        {
+            TemplateInfo info;
+            info.id = "button";
+            info.name = "Button Input";
+            info.description = "Read button state with debouncing";
+            info.category = "Basic";
+            info.tags = {"gpio", "button", "input", "interrupt"};
 
-        auto tmpl = std::make_unique<ProjectTemplate>(info);
+            auto tmpl = std::make_unique<ProjectTemplate>(info);
 
-        tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
+            tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
 
 include(pico_sdk_import.cmake)
 
@@ -183,7 +239,7 @@ target_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_gpio)
 pico_add_extra_outputs({{PROJECT_NAME}})
 )"});
 
-        tmpl->addFile({"src/main.c", R"(/**
+            tmpl->addFile({"src/main.c", R"(/**
  * @file main.c
  * @brief Button input example with debouncing
  */
@@ -230,21 +286,21 @@ int main() {
 }
 )"});
 
-        templates.push_back(std::move(tmpl));
-    }
+            templates.push_back(std::move(tmpl));
+        }
 
-    // GPIO Output Template
-    {
-        TemplateInfo info;
-        info.id = "gpio_output";
-        info.name = "GPIO Output";
-        info.description = "Control multiple GPIO pins as outputs";
-        info.category = "Basic";
-        info.tags = {"gpio", "output", "multiple"};
+        // GPIO Output Template
+        {
+            TemplateInfo info;
+            info.id = "gpio_output";
+            info.name = "GPIO Output";
+            info.description = "Control multiple GPIO pins as outputs";
+            info.category = "Basic";
+            info.tags = {"gpio", "output", "multiple"};
 
-        auto tmpl = std::make_unique<ProjectTemplate>(info);
+            auto tmpl = std::make_unique<ProjectTemplate>(info);
 
-        tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
+            tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
 
 include(pico_sdk_import.cmake)
 
@@ -262,7 +318,7 @@ target_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_gpio)
 pico_add_extra_outputs({{PROJECT_NAME}})
 )"});
 
-        tmpl->addFile({"src/main.c", R"(/**
+            tmpl->addFile({"src/main.c", R"(/**
  * @file main.c
  * @brief Multiple GPIO output control
  */
@@ -296,21 +352,21 @@ int main() {
 }
 )"});
 
-        templates.push_back(std::move(tmpl));
-    }
+            templates.push_back(std::move(tmpl));
+        }
 
-    // PWM Template
-    {
-        TemplateInfo info;
-        info.id = "pwm";
-        info.name = "PWM";
-        info.description = "Pulse Width Modulation for LED brightness or motor control";
-        info.category = "Peripherals";
-        info.tags = {"pwm", "led", "motor", "analog"};
+        // PWM Template
+        {
+            TemplateInfo info;
+            info.id = "pwm";
+            info.name = "PWM";
+            info.description = "Pulse Width Modulation for LED brightness or motor control";
+            info.category = "Peripherals";
+            info.tags = {"pwm", "led", "motor", "analog"};
 
-        auto tmpl = std::make_unique<ProjectTemplate>(info);
+            auto tmpl = std::make_unique<ProjectTemplate>(info);
 
-        tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
+            tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
 
 include(pico_sdk_import.cmake)
 
@@ -328,7 +384,7 @@ target_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_pwm)
 pico_add_extra_outputs({{PROJECT_NAME}})
 )"});
 
-        tmpl->addFile({"src/main.c", R"(/**
+            tmpl->addFile({"src/main.c", R"(/**
  * @file main.c
  * @brief PWM example - LED brightness control
  */
@@ -372,21 +428,21 @@ int main() {
 }
 )"});
 
-        templates.push_back(std::move(tmpl));
-    }
+            templates.push_back(std::move(tmpl));
+        }
 
-    // ADC Template
-    {
-        TemplateInfo info;
-        info.id = "adc";
-        info.name = "ADC";
-        info.description = "Analog to Digital Conversion for sensor reading";
-        info.category = "Peripherals";
-        info.tags = {"adc", "analog", "sensor", "temperature"};
+        // ADC Template
+        {
+            TemplateInfo info;
+            info.id = "adc";
+            info.name = "ADC";
+            info.description = "Analog to Digital Conversion for sensor reading";
+            info.category = "Peripherals";
+            info.tags = {"adc", "analog", "sensor", "temperature"};
 
-        auto tmpl = std::make_unique<ProjectTemplate>(info);
+            auto tmpl = std::make_unique<ProjectTemplate>(info);
 
-        tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
+            tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
 
 include(pico_sdk_import.cmake)
 
@@ -404,7 +460,7 @@ target_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_adc)
 pico_add_extra_outputs({{PROJECT_NAME}})
 )"});
 
-        tmpl->addFile({"src/main.c", R"(/**
+            tmpl->addFile({"src/main.c", R"(/**
  * @file main.c
  * @brief ADC example - Read internal temperature sensor
  */
@@ -434,21 +490,21 @@ int main() {
 }
 )"});
 
-        templates.push_back(std::move(tmpl));
-    }
+            templates.push_back(std::move(tmpl));
+        }
 
-    // I2C Template
-    {
-        TemplateInfo info;
-        info.id = "i2c";
-        info.name = "I2C";
-        info.description = "I2C communication with external devices";
-        info.category = "Communication";
-        info.tags = {"i2c", "sensor", "mpu6050", "eeprom"};
+        // I2C Template
+        {
+            TemplateInfo info;
+            info.id = "i2c";
+            info.name = "I2C";
+            info.description = "I2C communication with external devices";
+            info.category = "Communication";
+            info.tags = {"i2c", "sensor", "mpu6050", "eeprom"};
 
-        auto tmpl = std::make_unique<ProjectTemplate>(info);
+            auto tmpl = std::make_unique<ProjectTemplate>(info);
 
-        tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
+            tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
 
 include(pico_sdk_import.cmake)
 
@@ -466,7 +522,7 @@ target_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_i2c)
 pico_add_extra_outputs({{PROJECT_NAME}})
 )"});
 
-        tmpl->addFile({"src/main.c", R"(/**
+            tmpl->addFile({"src/main.c", R"(/**
  * @file main.c
  * @brief I2C example - Scan for devices
  */
@@ -508,21 +564,21 @@ int main() {
 }
 )"});
 
-        templates.push_back(std::move(tmpl));
-    }
+            templates.push_back(std::move(tmpl));
+        }
 
-    // SPI Template
-    {
-        TemplateInfo info;
-        info.id = "spi";
-        info.name = "SPI";
-        info.description = "SPI communication for high-speed devices";
-        info.category = "Communication";
-        info.tags = {"spi", "display", "sdcard", "flash"};
+        // SPI Template
+        {
+            TemplateInfo info;
+            info.id = "spi";
+            info.name = "SPI";
+            info.description = "SPI communication for high-speed devices";
+            info.category = "Communication";
+            info.tags = {"spi", "display", "sdcard", "flash"};
 
-        auto tmpl = std::make_unique<ProjectTemplate>(info);
+            auto tmpl = std::make_unique<ProjectTemplate>(info);
 
-        tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
+            tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
 
 include(pico_sdk_import.cmake)
 
@@ -540,7 +596,7 @@ target_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_spi)
 pico_add_extra_outputs({{PROJECT_NAME}})
 )"});
 
-        tmpl->addFile({"src/main.c", R"(/**
+            tmpl->addFile({"src/main.c", R"(/**
  * @file main.c
  * @brief SPI example - Basic communication
  */
@@ -581,21 +637,21 @@ int main() {
 }
 )"});
 
-        templates.push_back(std::move(tmpl));
-    }
+            templates.push_back(std::move(tmpl));
+        }
 
-    // UART Template
-    {
-        TemplateInfo info;
-        info.id = "uart";
-        info.name = "UART";
-        info.description = "Serial communication with external devices";
-        info.category = "Communication";
-        info.tags = {"uart", "serial", "gps", "bluetooth"};
+        // UART Template
+        {
+            TemplateInfo info;
+            info.id = "uart";
+            info.name = "UART";
+            info.description = "Serial communication with external devices";
+            info.category = "Communication";
+            info.tags = {"uart", "serial", "gps", "bluetooth"};
 
-        auto tmpl = std::make_unique<ProjectTemplate>(info);
+            auto tmpl = std::make_unique<ProjectTemplate>(info);
 
-        tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
+            tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
 
 include(pico_sdk_import.cmake)
 
@@ -613,7 +669,7 @@ target_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_uart)
 pico_add_extra_outputs({{PROJECT_NAME}})
 )"});
 
-        tmpl->addFile({"src/main.c", R"(/**
+            tmpl->addFile({"src/main.c", R"(/**
  * @file main.c
  * @brief UART example - Echo received data
  */
@@ -647,21 +703,21 @@ int main() {
 }
 )"});
 
-        templates.push_back(std::move(tmpl));
-    }
+            templates.push_back(std::move(tmpl));
+        }
 
-    // Timer Template
-    {
-        TemplateInfo info;
-        info.id = "timer";
-        info.name = "Timer";
-        info.description = "Hardware timer for precise timing";
-        info.category = "Peripherals";
-        info.tags = {"timer", "alarm", "periodic", "interrupt"};
+        // Timer Template
+        {
+            TemplateInfo info;
+            info.id = "timer";
+            info.name = "Timer";
+            info.description = "Hardware timer for precise timing";
+            info.category = "Peripherals";
+            info.tags = {"timer", "alarm", "periodic", "interrupt"};
 
-        auto tmpl = std::make_unique<ProjectTemplate>(info);
+            auto tmpl = std::make_unique<ProjectTemplate>(info);
 
-        tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
+            tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
 
 include(pico_sdk_import.cmake)
 
@@ -679,7 +735,7 @@ target_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_timer)
 pico_add_extra_outputs({{PROJECT_NAME}})
 )"});
 
-        tmpl->addFile({"src/main.c", R"(/**
+            tmpl->addFile({"src/main.c", R"(/**
  * @file main.c
  * @brief Timer alarm example
  */
@@ -714,21 +770,21 @@ int main() {
 }
 )"});
 
-        templates.push_back(std::move(tmpl));
-    }
+            templates.push_back(std::move(tmpl));
+        }
 
-    // Interrupts Template
-    {
-        TemplateInfo info;
-        info.id = "interrupts";
-        info.name = "Interrupts";
-        info.description = "GPIO interrupt handling";
-        info.category = "Advanced";
-        info.tags = {"interrupt", "gpio", "callback", "event"};
+        // Interrupts Template
+        {
+            TemplateInfo info;
+            info.id = "interrupts";
+            info.name = "Interrupts";
+            info.description = "GPIO interrupt handling";
+            info.category = "Advanced";
+            info.tags = {"interrupt", "gpio", "callback", "event"};
 
-        auto tmpl = std::make_unique<ProjectTemplate>(info);
+            auto tmpl = std::make_unique<ProjectTemplate>(info);
 
-        tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
+            tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
 
 include(pico_sdk_import.cmake)
 
@@ -746,7 +802,7 @@ target_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_gpio hardware_irq)
 pico_add_extra_outputs({{PROJECT_NAME}})
 )"});
 
-        tmpl->addFile({"src/main.c", R"(/**
+            tmpl->addFile({"src/main.c", R"(/**
  * @file main.c
  * @brief GPIO interrupt example
  */
@@ -788,21 +844,21 @@ int main() {
 }
 )"});
 
-        templates.push_back(std::move(tmpl));
-    }
+            templates.push_back(std::move(tmpl));
+        }
 
-    // Motor Control Template
-    {
-        TemplateInfo info;
-        info.id = "motor";
-        info.name = "Motor Control";
-        info.description = "DC motor control with H-bridge and PWM";
-        info.category = "Robotics";
-        info.tags = {"motor", "dc", "h-bridge", "pwm", "robotics"};
+        // Motor Control Template
+        {
+            TemplateInfo info;
+            info.id = "motor";
+            info.name = "Motor Control";
+            info.description = "DC motor control with H-bridge and PWM";
+            info.category = "Robotics";
+            info.tags = {"motor", "dc", "h-bridge", "pwm", "robotics"};
 
-        auto tmpl = std::make_unique<ProjectTemplate>(info);
+            auto tmpl = std::make_unique<ProjectTemplate>(info);
 
-        tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
+            tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
 
 include(pico_sdk_import.cmake)
 
@@ -820,7 +876,7 @@ target_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_pwm hardware_gpio)
 pico_add_extra_outputs({{PROJECT_NAME}})
 )"});
 
-        tmpl->addFile({"src/main.c", R"(/**
+            tmpl->addFile({"src/main.c", R"(/**
  * @file main.c
  * @brief DC Motor control with H-bridge
  */
@@ -890,21 +946,21 @@ int main() {
 }
 )"});
 
-        templates.push_back(std::move(tmpl));
-    }
+            templates.push_back(std::move(tmpl));
+        }
 
-    // MPU6050 Template
-    {
-        TemplateInfo info;
-        info.id = "mpu6050";
-        info.name = "MPU6050 Sensor";
-        info.description = "Read accelerometer and gyroscope data via I2C";
-        info.category = "Sensors";
-        info.tags = {"mpu6050", "imu", "accelerometer", "gyroscope", "i2c"};
+        // MPU6050 Template
+        {
+            TemplateInfo info;
+            info.id = "mpu6050";
+            info.name = "MPU6050 Sensor";
+            info.description = "Read accelerometer and gyroscope data via I2C";
+            info.category = "Sensors";
+            info.tags = {"mpu6050", "imu", "accelerometer", "gyroscope", "i2c"};
 
-        auto tmpl = std::make_unique<ProjectTemplate>(info);
+            auto tmpl = std::make_unique<ProjectTemplate>(info);
 
-        tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
+            tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
 
 include(pico_sdk_import.cmake)
 
@@ -923,7 +979,7 @@ target_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_i2c)
 pico_add_extra_outputs({{PROJECT_NAME}})
 )"});
 
-        tmpl->addFile({"src/mpu6050.h", R"(#ifndef MPU6050_H
+            tmpl->addFile({"src/mpu6050.h", R"(#ifndef MPU6050_H
 #define MPU6050_H
 
 #include <stdint.h>
@@ -949,7 +1005,7 @@ bool mpu6050_read_temp(i2c_inst_t* i2c, float* temp_c);
 #endif
 )"});
 
-        tmpl->addFile({"src/mpu6050.c", R"(#include "mpu6050.h"
+            tmpl->addFile({"src/mpu6050.c", R"(#include "mpu6050.h"
 
 bool mpu6050_init(i2c_inst_t* i2c) {
     uint8_t buf[2];
@@ -1004,7 +1060,7 @@ bool mpu6050_read_temp(i2c_inst_t* i2c, float* temp_c) {
 }
 )"});
 
-        tmpl->addFile({"src/main.c", R"(/**
+            tmpl->addFile({"src/main.c", R"(/**
  * @file main.c
  * @brief MPU6050 accelerometer/gyroscope reader
  */
@@ -1053,7 +1109,205 @@ int main() {
 }
 )"});
 
-        templates.push_back(std::move(tmpl));
+            templates.push_back(std::move(tmpl));
+        }
+
+        // Quadcopter Flight Controller Template
+        {
+            TemplateInfo info;
+            info.id = "quadcopter";
+            info.name = "Quadcopter Flight Controller";
+            info.description = "Example flight controller: reads the virtual MPU6050 over I2C and drives 4 ESCs with PWM (use with Emulate -> Quadcopter Loop)";
+            info.category = "Advanced";
+            info.tags = {"quadcopter", "flight", "imu", "pwm", "i2c"};
+
+            auto tmpl = std::make_unique<ProjectTemplate>(info);
+
+            tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
+
+include(pico_sdk_import.cmake)
+
+project({{PROJECT_NAME}} C CXX ASM)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 17)
+
+pico_sdk_init()
+
+add_executable({{PROJECT_NAME}}
+    src/main.c
+)
+
+target_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_gpio hardware_i2c hardware_pwm)
+
+pico_add_extra_outputs({{PROJECT_NAME}})
+)"});
+
+            tmpl->addFile({"src/main.c", R"SRC(**
+ * @file main.c
+ * @brief Example quadcopter flight controller for PicoLab
+ *
+ * Reads the virtual MPU6050 over I2C and drives four ESCs with PWM.
+ * Enable "Emulate -> Quadcopter Loop (Firmware <-> Physics)" and PicoLab
+ * feeds this firmware real simulated sensor data and applies its motor
+ * outputs to the physics simulation (watch it in the Flight Monitor).
+ *
+ * Wiring (matches PicoLab's default loop mapping):
+ *   ESC 1-4:  GPIO 0, 1, 2, 3 (PWM slices 0 and 1)
+ *   MPU6050:  I2C0, SDA = GPIO 4, SCL = GPIO 5 (address 0x68)
+ *
+ * NOTE: This is an EXAMPLE attitude stabilizer. Real flight controllers
+ * need far more validation. Simulated flight does not guarantee safe
+ * real-world flight.
+ */
+
+#include <math.h>
+#include "pico/stdlib.h"
+#include "hardware/gpio.h"
+#include "hardware/i2c.h"
+#include "hardware/pwm.h"
+
+#define MPU6050_ADDR 0x68
+#define NUM_MOTORS 4
+#define BASE_THROTTLE 0.55f   /* hover throttle for PicoLab's default quad */
+#define KP_ATTITUDE 1.2f      /* P gain: output per radian of tilt */
+#define KD_RATE 0.15f         /* rate damping */
+#define RAD_FROM_DPS 0.0174532925f
+
+static const int ESC_PINS[NUM_MOTORS] = {0, 1, 2, 3};
+
+/* ---- MPU6050 (I2C) ------------------------------------------------- */
+
+static void mpu_write(uint8_t reg, uint8_t value) {
+    uint8_t buf[2] = {reg, value};
+    i2c_write_blocking(i2c0, MPU6050_ADDR, buf, 2, false);
+}
+
+static void mpu_read(uint8_t reg, uint8_t* buf, size_t len) {
+    i2c_write_blocking(i2c0, MPU6050_ADDR, &reg, 1, true);
+    i2c_read_blocking(i2c0, MPU6050_ADDR, buf, len, false);
+}
+
+static void mpu_init(void) {
+    i2c_init(i2c0, 400 * 1000);
+    gpio_set_function(4, GPIO_FUNC_I2C);
+    gpio_set_function(5, GPIO_FUNC_I2C);
+    gpio_pull_up(4);
+    gpio_pull_up(5);
+    mpu_write(0x6B, 0x00); /* wake from sleep */
+}
+
+/* Acceleration in g, angular rate in rad/s (MPU6050 default scales) */
+static void mpu_read_motion(float accel[3], float gyro[3]) {
+    uint8_t raw[14];
+    mpu_read(0x3B, raw, 14);
+    int16_t ax = (int16_t)((raw[0] << 8) | raw[1]);
+    int16_t ay = (int16_t)((raw[2] << 8) | raw[3]);
+    int16_t az = (int16_t)((raw[4] << 8) | raw[5]);
+    int16_t gx = (int16_t)((raw[8] << 8) | raw[9]);
+    int16_t gy = (int16_t)((raw[10] << 8) | raw[11]);
+    int16_t gz = (int16_t)((raw[12] << 8) | raw[13]);
+    accel[0] = ax / 16384.0f;
+    accel[1] = ay / 16384.0f;
+    accel[2] = az / 16384.0f;
+    gyro[0] = gx / 131.0f * RAD_FROM_DPS;
+    gyro[1] = gy / 131.0f * RAD_FROM_DPS;
+    gyro[2] = gz / 131.0f * RAD_FROM_DPS;
+}
+
+/* ---- ESCs (PWM) ---------------------------------------------------- */
+
+static void esc_init(void) {
+    for (int i = 0; i < NUM_MOTORS; ++i) {
+        gpio_set_function(ESC_PINS[i], GPIO_FUNC_PWM);
+        uint slice = pwm_gpio_to_slice_num(ESC_PINS[i]);
+        pwm_set_wrap(slice, 255);
+        pwm_set_enabled(slice, true);
+    }
+}
+
+static void esc_set(int motor, float throttle) {
+    if (throttle < 0.0f) throttle = 0.0f;
+    if (throttle > 1.0f) throttle = 1.0f;
+    pwm_set_gpio_level(ESC_PINS[motor], (uint16_t)(throttle * 255.0f));
+}
+
+/* ---- Example attitude stabilizer ----------------------------------- */
+
+int main(void) {
+    stdio_init_all();
+    mpu_init();
+    esc_init();
+    sleep_ms(50);
+
+    float roll = 0.0f, pitch = 0.0f;
+    absolute_time_t last = get_absolute_time();
+
+    while (true) {
+        float accel[3], gyro[3];
+        mpu_read_motion(accel, gyro);
+
+        int64_t elapsed_us = absolute_time_diff_us(last, get_absolute_time());
+        last = get_absolute_time();
+        float dt = elapsed_us * 1e-6f;
+        if (dt <= 0.0f || dt > 0.1f) dt = 0.004f;
+
+        /* Complementary filter: accelerometer for the horizon, gyro for speed */
+        float roll_acc = atan2f(accel[1], accel[2]);
+        float pitch_acc = atan2f(-accel[0],
+                                 sqrtf(accel[1] * accel[1] + accel[2] * accel[2]));
+        roll = 0.98f * (roll + gyro[0] * dt) + 0.02f * roll_acc;
+        pitch = 0.98f * (pitch + gyro[1] * dt) + 0.02f * pitch_acc;
+
+        /* P attitude control with rate damping */
+        float roll_out = -KP_ATTITUDE * roll - KD_RATE * gyro[0];
+        float pitch_out = -KP_ATTITUDE * pitch - KD_RATE * gyro[1];
+        float yaw_out = -KD_RATE * gyro[2];
+
+        /* X-frame mix: M0 front-left, M1 front-right,
+         *              M2 rear-left,  M3 rear-right */
+        esc_set(0, BASE_THROTTLE - pitch_out + roll_out - yaw_out);
+        esc_set(1, BASE_THROTTLE - pitch_out - roll_out + yaw_out);
+        esc_set(2, BASE_THROTTLE + pitch_out + roll_out + yaw_out);
+        esc_set(3, BASE_THROTTLE + pitch_out - roll_out - yaw_out);
+
+        sleep_ms(4); /* ~250 Hz control loop */
+    }
+}
+)SRC"});
+
+            tmpl->addFile({"README.md", R"(# {{PROJECT_NAME}}
+
+Example quadcopter flight controller for PicoLab.
+
+## What it does
+
+- Reads the virtual MPU6050 (I2C0, address 0x68) - accelerometer + gyroscope
+- Runs an example complementary filter and P attitude controller
+- Drives four ESCs with PWM on GPIO 0-3
+
+## Running in PicoLab
+
+1. Build the firmware (Build -> Build)
+2. Enable Emulate -> Quadcopter Loop (Firmware <-> Physics)
+3. Emulate -> Run
+4. Open Emulate -> Flight Monitor to watch the aircraft respond to your firmware
+
+## Wiring (PicoLab defaults)
+
+| Function      | Pin / bus            |
+|---------------|----------------------|
+| ESC 1-4       | GPIO 0, 1, 2, 3      |
+| MPU6050 SDA   | GPIO 4 (I2C0)        |
+| MPU6050 SCL   | GPIO 5 (I2C0)        |
+
+## Safety
+
+This is an EXAMPLE stabilizer for the simulator. Simulated flight does not
+guarantee safe real-world flight.
+)"});
+
+            templates.push_back(std::move(tmpl));
+        }
     }
 
     return templates;

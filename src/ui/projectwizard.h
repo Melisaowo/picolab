@@ -51,6 +51,10 @@ public:
     explicit ProjectWizard(QWidget* parent = nullptr);
     ~ProjectWizard() override;
 
+    // Provide the project manager used for project creation.
+    // Falls back to searching the parent widget when not set explicitly.
+    void setProjectManager(ProjectManager* manager);
+
     // Get the selected configuration
     struct WizardData {
         QString projectName;

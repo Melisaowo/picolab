@@ -41,6 +41,10 @@ set(EMULATOR_HEADERS
     gdb/rsp_server.h
 )
 
+# Enable AUTOMOC for QObject classes
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTOUIC ON)
+
 add_library(PicoLabEmulator STATIC ${EMULATOR_SOURCES} ${EMULATOR_HEADERS})
 
 target_link_libraries(PicoLabEmulator PUBLIC

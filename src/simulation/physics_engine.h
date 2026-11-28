@@ -57,8 +57,8 @@ struct QuadcopterParams {
     double motorKv = 1950;          // RPM/V
     double propDiameter = 0.127;    // m (5 inch)
     double propPitch = 0.114;       // m (4.5 inch)
-    double thrustCoeff = 1e-4;      // N/(RPM²)
-    double torqueCoeff = 1e-5;      // N·m/(RPM²)
+    double thrustCoeff = 3.8e-9;    // N/(RPM²) - calibrated so 0.55 throttle hovers a 0.5 kg quad
+    double torqueCoeff = 3.8e-10;   // N·m/(RPM²)
     double motorTimeConst = 0.02;   // s (motor response time)
 
     // Aerodynamics
@@ -171,6 +171,17 @@ public:
     // Set initial position/orientation
     void setInitialState(const State& state);
 
+    // --- Disturbances (spec 12.10) ---
+    // Constant world-frame wind in m/s (NED); drag acts on air-relative velocity
+    void setWind(const QVector3D& windWorld);
+    QVector3D wind() const { return m_windWorld; }
+    // Failed motors produce no thrust
+    void setMotorFailure(int motor, bool failed);
+    void clearMotorFailures();
+    // Fix the pack voltage (full/low battery presets); pass <= 0 to return to
+    // the normal battery model
+    void setBatteryVoltage(double volts);
+
     // Get current parameters
     const QuadcopterParams& getParams() const { return m_params; }
     const ImuNoiseParams& getImuNoiseParams() const { return m_imuParams; }
@@ -218,6 +229,9 @@ private:
     State m_state;
     std::array<double, 4> m_motorRpms{0, 0, 0, 0};
     std::array<double, 4> m_motorCmds{0, 0, 0, 0};
+    QVector3D m_windWorld{0, 0, 0};
+    std::array<bool, 4> m_motorFailed{false, false, false, false};
+    double m_fixedBatteryVoltage = -1.0;
 
     // Battery
     double m_batteryCapacityUsed = 0.0;

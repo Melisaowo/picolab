@@ -4,6 +4,8 @@
 #include <QVariant>
 #include <QMap>
 #include <QSettings>
+#include <QRecursiveMutex>
+#include <QMutexLocker>
 #include <memory>
 
 namespace picolab {
@@ -110,6 +112,9 @@ private:
     std::unique_ptr<QSettings> m_settings;
     mutable QMap<QString, QVariant> m_cache;
     mutable bool m_dirty = false;
+    // Recursive: composite accessors (editorSettings(), ...) call get()/set()
+    // while already holding the lock.
+    mutable QRecursiveMutex m_mutex;
 
     void loadDefaults();
     QString normalizeKey(const QString& key) const;

@@ -752,17 +752,25 @@ void CircuitSchemaLoader::EmulatorBinding::bindPwm(uint8_t slice, uint8_t channe
 
 void CircuitSchemaLoader::EmulatorBinding::processGpioWrite(uint32_t gpioNumber, uint32_t value) {
     auto it = m_gpioBindings.find(gpioNumber);
-    if (it != m_gpioBindings.end() && it.value().callback) {
-        // Need to pass by reference, so create a temporary variable
-        uint32_t val = value;
-        it.value().callback(it.value().netName, true, val);
+    if (it != m_gpioBindings.end()) {
+        // Latch the driven value so reads without a connected device see it
+        it.value().lastValue = value;
+        if (it.value().callback) {
+            uint32_t val = value;
+            it.value().callback(it.value().netName, true, val);
+        }
     }
 }
 
 void CircuitSchemaLoader::EmulatorBinding::processGpioRead(uint32_t gpioNumber, uint32_t& value) {
     auto it = m_gpioBindings.find(gpioNumber);
-    if (it != m_gpioBindings.end() && it.value().callback) {
-        it.value().callback(it.value().netName, false, value);
+    if (it != m_gpioBindings.end()) {
+        // Start from the last driven value; a connected device callback may override it
+        value = it.value().lastValue;
+        if (it.value().callback) {
+            it.value().callback(it.value().netName, false, value);
+            it.value().lastValue = value;
+        }
     }
 }
 

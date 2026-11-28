@@ -49,6 +49,9 @@ signals:
     void editorListChanged();
     void recentFilesChanged(const QStringList& files);
 
+public slots:
+    void openFileAtLine(const QString& filePath, int line, int column);
+
 private:
     std::vector<std::unique_ptr<Editor>> m_editors;
     Editor* m_currentEditor = nullptr;

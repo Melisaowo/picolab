@@ -33,10 +33,9 @@ void Config::initialize(const QString& organization, const QString& application)
 }
 
 void Config::initializeWithPath(const QString& configPath, const QString& organization, const QString& application) {
-    if (s_instance) {
-        return;
-    }
-
+    Q_UNUSED(organization);
+    // Always re-initialize: this entry point is used to (re)bind the singleton
+    // to a specific config file, e.g. to simulate an application restart.
     QDir().mkpath(configPath);
     QString iniFile = configPath + "/" + application + ".ini";
 
@@ -91,6 +90,7 @@ QString Config::normalizeKey(const QString& key) const {
 }
 
 QVariant Config::get(const QString& key, const QVariant& defaultValue) const {
+    QMutexLocker lock(&m_mutex);
     QString normKey = normalizeKey(key);
     if (m_cache.contains(normKey)) {
         return m_cache[normKey];
@@ -104,6 +104,7 @@ QVariant Config::get(const QString& key, const QVariant& defaultValue) const {
 }
 
 void Config::set(const QString& key, const QVariant& value) {
+    QMutexLocker lock(&m_mutex);
     QString normKey = normalizeKey(key);
     m_cache[normKey] = value;
     m_dirty = true;
@@ -113,6 +114,7 @@ void Config::set(const QString& key, const QVariant& value) {
 }
 
 bool Config::has(const QString& key) const {
+    QMutexLocker lock(&m_mutex);
     QString normKey = normalizeKey(key);
     if (m_cache.contains(normKey)) return true;
     if (m_settings && m_settings->contains(normKey)) return true;
@@ -120,6 +122,7 @@ bool Config::has(const QString& key) const {
 }
 
 void Config::remove(const QString& key) {
+    QMutexLocker lock(&m_mutex);
     QString normKey = normalizeKey(key);
     m_cache.remove(normKey);
     m_dirty = true;
@@ -129,6 +132,7 @@ void Config::remove(const QString& key) {
 }
 
 Config::EditorSettings Config::editorSettings() const {
+    QMutexLocker lock(&m_mutex);
     EditorSettings s;
     s.fontSize = get<int>("editor/fontSize", 12);
     s.fontFamily = get<QString>("editor/fontFamily", QString("Monospace"));
@@ -145,6 +149,7 @@ Config::EditorSettings Config::editorSettings() const {
 }
 
 void Config::setEditorSettings(const EditorSettings& s) {
+    QMutexLocker lock(&m_mutex);
     set("editor/fontSize", s.fontSize);
     set("editor/fontFamily", s.fontFamily);
     set("editor/showLineNumbers", s.showLineNumbers);

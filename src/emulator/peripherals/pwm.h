@@ -22,6 +22,7 @@ public:
     // Slice configuration
     void setSliceConfig(int slice, uint32_t config);
     void setSliceTop(int slice, uint16_t top);
+    uint16_t sliceTop(int slice) const;
     void setSliceDiv(int slice, uint16_t div);
     void setChannelLevel(int slice, int channel, uint16_t level);
     void setSliceEnabled(int slice, bool enabled);

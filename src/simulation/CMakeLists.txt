@@ -5,6 +5,7 @@ add_library(PicoLabSimulation STATIC
     visualization.cpp
     mavlink_interface.cpp
     firmware_interface.cpp
+    emulator_bridge.cpp
     imu_bridge.cpp
     battery_bridge.cpp
 )
@@ -12,6 +13,7 @@ add_library(PicoLabSimulation STATIC
 target_link_libraries(PicoLabSimulation PUBLIC
     PicoLabCore
     PicoLabCircuit
+    PicoLabEmulator
     Qt6::Core
     Qt6::Widgets
     Qt6::Gui

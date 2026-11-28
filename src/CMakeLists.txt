@@ -21,11 +21,5 @@ add_subdirectory(circuit)
 # Simulation (quadcopter, physics)
 add_subdirectory(simulation)
 
-# Debugging
-add_subdirectory(debug)
-
 # UI/Application shell
 add_subdirectory(ui)
-
-# Main application target
-add_subdirectory(app)

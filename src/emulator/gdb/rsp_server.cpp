@@ -40,6 +40,7 @@ void RspServer::stop() {
     }
     m_server->close();
     m_connected = false;
+    m_noAckMode = false;
     qCInfo(emulatorLog) << "RSP server stopped";
 }
 
@@ -63,6 +64,7 @@ void RspServer::onNewConnection() {
 
     m_connected = true;
     m_buffer.clear();
+    m_noAckMode = false;
     qCInfo(emulatorLog) << "RSP client connected";
     emit clientConnected();
 
@@ -124,9 +126,11 @@ void RspServer::onReadyRead() {
             continue;
         }
 
-        // ACK
-        m_client->write("+");
-        m_client->flush();
+        // ACK (suppressed once no-ack mode is negotiated)
+        if (!m_noAckMode) {
+            m_client->write("+");
+            m_client->flush();
+        }
 
         qCDebug(emulatorLog) << "RSP recv:" << packet;
         processPacket(m_client, packet);
@@ -179,15 +183,25 @@ void RspServer::processPacket(QTcpSocket* client, const QByteArray& packet) {
         case '?': // Query halt reason
             response = handleSignal(packet);
             break;
+        case 'D': // Detach: acknowledge, then close the connection
+            sendResponse(client, "OK");
+            client->flush();
+            client->disconnectFromHost();
+            return;
+        case 'k': // Kill: close the connection without a reply
+            client->flush();
+            client->disconnectFromHost();
+            return;
         default:
             qCWarning(emulatorLog) << "RSP unknown command:" << cmd << packet;
             response = ""; // Empty = not supported
             break;
     }
 
-    if (!response.isEmpty()) {
-        sendResponse(client, response);
-    }
+    // Every packet gets a reply. Unsupported commands are answered with an
+    // empty response ($#00) so the client knows they are not understood -
+    // silence would make the client time out.
+    sendResponse(client, response);
 }
 
 void RspServer::sendResponse(QTcpSocket* client, const QByteArray& response) {
@@ -238,10 +252,10 @@ QByteArray RspServer::handleQuery(QTcpSocket* client, const QByteArray& cmd) {
     <reg name="sp" bitsize="32" type="data_ptr" regnum="13"/>
     <reg name="lr" bitsize="32" type="int" regnum="14"/>
     <reg name="pc" bitsize="32" type="code_ptr" regnum="15"/>
-    <reg name="xpsr" bitsize="32" type="int" regnum="16"/>
+    <reg name="cpsr" bitsize="32" type="int" regnum="16"/>
   </feature>
 </target>)";
-        return "l" + toHexBytes(reinterpret_cast<const uint8_t*>(xml), strlen(xml));
+        return "l" + QByteArray(xml);
     } else if (cmd.startsWith("qXfer:memory-map:read")) {
         // Return memory map XML
         const char* xml = R"(<?xml version="1.0"?>
@@ -250,7 +264,7 @@ QByteArray RspServer::handleQuery(QTcpSocket* client, const QByteArray& cmd) {
   <memory type="ram" start="0x20000000" length="0x42000"/>
   <memory type="ram" start="0x40000000" length="0x100000"/>
 </memory-map>)";
-        return "l" + toHexBytes(reinterpret_cast<const uint8_t*>(xml), strlen(xml));
+        return "l" + QByteArray(xml);
     } else if (cmd.startsWith("qSymbol:")) {
         return "OK";
     } else if (cmd.startsWith("qOffsets")) {
@@ -271,6 +285,7 @@ QByteArray RspServer::handleQuery(QTcpSocket* client, const QByteArray& cmd) {
 
 QByteArray RspServer::handleSet(QTcpSocket* client, const QByteArray& cmd) {
     if (cmd.startsWith("QStartNoAckMode")) {
+        m_noAckMode = true; // No more '+' / '-' from either side after this reply
         return "OK";
     }
     return "";
@@ -294,19 +309,19 @@ QByteArray RspServer::handleReadRegisters(QTcpSocket* client, const QByteArray& 
         else if (regNum == 15) value = regs.r[15] & ~1u; // PC (clear thumb bit)
         else if (regNum == 16) value = regs.xpsr;
 
-        return toHexDword(value);
+        return toHexRegister(value);
     }
 
     // Read all registers (g command)
     // Order: r0-r12, sp, lr, pc, xpsr
     QByteArray response;
     for (int i = 0; i <= 12; ++i) {
-        response.append(toHexDword(regs.r[i]).rightJustified(8, '0'));
+        response.append(toHexRegister(regs.r[i]));
     }
-    response.append(toHexDword(regs.r[13]).rightJustified(8, '0')); // SP
-    response.append(toHexDword(regs.r[14]).rightJustified(8, '0')); // LR
-    response.append(toHexDword(regs.r[15] & ~1u).rightJustified(8, '0')); // PC
-    response.append(toHexDword(regs.xpsr).rightJustified(8, '0')); // xPSR
+    response.append(toHexRegister(regs.r[13])); // SP
+    response.append(toHexRegister(regs.r[14])); // LR
+    response.append(toHexRegister(regs.r[15] & ~1u)); // PC
+    response.append(toHexRegister(regs.xpsr)); // xPSR
 
     return response;
 }
@@ -324,7 +339,7 @@ QByteArray RspServer::handleWriteRegister(QTcpSocket* client, const QByteArray& 
         if (!ok || regNum < 0 || regNum > 16) return "E01";
 
         uint32_t value = 0;
-        if (!parseHexDword(cmd.mid(eqPos + 1).constData(), value)) return "E01";
+        if (!parseHexRegister(cmd.mid(eqPos + 1), value)) return "E01";
 
         auto regs = m_emulator->registers();
         if (regNum <= 12) regs.r[regNum] = value;
@@ -538,6 +553,29 @@ QByteArray RspServer::toHexDword(uint32_t value) {
     char buf[9];
     snprintf(buf, sizeof(buf), "%08x", value);
     return QByteArray(buf, 8);
+}
+
+QByteArray RspServer::toHexRegister(uint32_t value) {
+    // Register values use target (little-endian) byte order
+    uint8_t bytes[4] = {
+        static_cast<uint8_t>(value & 0xFF),
+        static_cast<uint8_t>((value >> 8) & 0xFF),
+        static_cast<uint8_t>((value >> 16) & 0xFF),
+        static_cast<uint8_t>((value >> 24) & 0xFF),
+    };
+    return toHexBytes(bytes, 4);
+}
+
+bool RspServer::parseHexRegister(const QByteArray& hex, uint32_t& out) {
+    // Inverse of toHexRegister: 8 hex chars, little-endian byte order
+    QByteArray bytes = fromHexBytes(hex);
+    if (bytes.size() != 4) return false;
+    const uint8_t* b = reinterpret_cast<const uint8_t*>(bytes.constData());
+    out = static_cast<uint32_t>(b[0])
+        | (static_cast<uint32_t>(b[1]) << 8)
+        | (static_cast<uint32_t>(b[2]) << 16)
+        | (static_cast<uint32_t>(b[3]) << 24);
+    return true;
 }
 
 QByteArray RspServer::toHexQword(uint64_t value) {

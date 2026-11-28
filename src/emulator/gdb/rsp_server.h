@@ -63,12 +63,17 @@ private:
     QByteArray toHexBytes(const uint8_t* data, size_t len);
     QByteArray fromHexBytes(const QByteArray& hex);
 
+    // Register values are exchanged in target (little-endian) byte order
+    QByteArray toHexRegister(uint32_t value);
+    bool parseHexRegister(const QByteArray& hex, uint32_t& out);
+
     Emulator* m_emulator;
     Cpu* m_cpu;
     QTcpServer* m_server;
     QTcpSocket* m_client = nullptr;
     QByteArray m_buffer;
     bool m_connected = false;
+    bool m_noAckMode = false; // QStartNoAckMode negotiated
 
     // GDB target state
     enum class TargetState {

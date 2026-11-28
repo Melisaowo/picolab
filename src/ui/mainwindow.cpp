@@ -11,10 +11,25 @@
 #include "welcomeview.h"
 #include "settingsdialog.h"
 #include "aboutdialog.h"
+#include "projectwizard.h"
+#include "debuggerview.h"
+#include "gdb/rsp_server.h"
+#include "physics_engine.h"
+#include "firmware_interface.h"
+#include "mavlink_interface.h"
+#include "visualization.h"
+#include "emulator_bridge.h"
+#include <QActionGroup>
+#include <QRandomGenerator>
+#include "serialmonitor.h"
+#include "peripheralview.h"
+#include "emulator.h"
 #include "config.h"
 #include "paths.h"
 #include "logger.h"
 #include <QFileDialog>
+#include <QFile>
+#include <QTextStream>
 #include <QMessageBox>
 #include <QSettings>
 #include <QCloseEvent>
@@ -22,8 +37,15 @@
 #include <QSplitter>
 #include <QToolButton>
 #include <QMenu>
+#include <QDirIterator>
 #include <QDesktopServices>
 #include <QUrl>
+
+// Force the stylesheet resource out of the static library archive (linkers
+// drop unreferenced archive members, resources included).
+static void initPicoLabResources() {
+    Q_INIT_RESOURCE(picolab);
+}
 
 namespace picolab {
 
@@ -36,6 +58,12 @@ MainWindow::MainWindow(QWidget* parent)
     m_editorManager = std::make_unique<EditorManager>(this);
     m_projectManager = std::make_unique<ProjectManager>(this);
     m_buildManager = std::make_unique<BuildManager>(this);
+
+    // Firmware emulator (driven by the Emulate menu)
+    m_emulator = std::make_unique<Emulator>();
+    m_emulationTimer = new QTimer(this);
+    m_emulationTimer->setInterval(16);
+    connect(m_emulationTimer, &QTimer::timeout, this, &MainWindow::onEmulationTick);
 
     setupActions();
     setupMenus();
@@ -62,6 +90,9 @@ void MainWindow::initialize() {
 
     // Initialize config
     Config::initialize("PicoLab", "PicoLab");
+
+    // Apply configured settings to the live components
+    applySettingsToComponents();
 
     // Show welcome view if no project
     if (!m_projectManager->hasProject()) {
@@ -238,6 +269,54 @@ void MainWindow::setupActions() {
     m_actions.showWelcomeView->setCheckable(true);
     connect(m_actions.showWelcomeView, &QAction::toggled, this, &MainWindow::toggleWelcomeView);
 
+    // Emulation actions
+    m_actions.emulateRun = new QAction(QIcon::fromTheme("media-playback-start"), "Run Emulation", this);
+    m_actions.emulateRun->setShortcut(QKeySequence(Qt::Key_F5));
+    m_actions.emulateRun->setStatusTip("Load the built firmware and run it in the emulator");
+    connect(m_actions.emulateRun, &QAction::triggered, this, &MainWindow::runEmulation);
+
+    m_actions.emulatePause = new QAction(QIcon::fromTheme("media-playback-pause"), "Pause", this);
+    m_actions.emulatePause->setShortcut(QKeySequence(Qt::Key_F6));
+    m_actions.emulatePause->setStatusTip("Pause or resume emulation");
+    connect(m_actions.emulatePause, &QAction::triggered, this, &MainWindow::pauseEmulation);
+
+    m_actions.emulateStop = new QAction(QIcon::fromTheme("media-playback-stop"), "Stop", this);
+    m_actions.emulateStop->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F5));
+    m_actions.emulateStop->setStatusTip("Stop emulation");
+    connect(m_actions.emulateStop, &QAction::triggered, this, &MainWindow::stopEmulation);
+
+    m_actions.emulateReset = new QAction(QIcon::fromTheme("view-refresh"), "Reset", this);
+    m_actions.emulateReset->setShortcut(QKeySequence(Qt::Key_F7));
+    m_actions.emulateReset->setStatusTip("Reload the firmware and reset the MCU");
+    connect(m_actions.emulateReset, &QAction::triggered, this, &MainWindow::resetEmulation);
+
+    // Debug
+    m_actions.debugGdbServer = new QAction(QIcon::fromTheme("applications-debugging"), "GDB Server", this);
+    m_actions.debugGdbServer->setCheckable(true);
+    m_actions.debugGdbServer->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_G));
+    m_actions.debugGdbServer->setStatusTip("Serve the GDB Remote Serial Protocol on TCP port 3333 (attach: target remote :3333)");
+    connect(m_actions.debugGdbServer, &QAction::triggered, this, &MainWindow::toggleGdbServer);
+
+    // Example flight simulation (built-in PID controller - an example only;
+    // the user's own C firmware is the real flight controller)
+    m_actions.flightMonitor = new QAction(QIcon::fromTheme("applications-engineering"), "Flight Monitor", this);
+    m_actions.flightMonitor->setStatusTip("Open the quadcopter flight monitor (3D view, attitude, motors, battery, telemetry)");
+    connect(m_actions.flightMonitor, &QAction::triggered, this, &MainWindow::showFlightMonitor);
+
+    m_actions.flightSimRun = new QAction(QIcon::fromTheme("media-playback-start"), "Run Example Flight Sim", this);
+    m_actions.flightSimRun->setCheckable(true);
+    m_actions.flightSimRun->setStatusTip("Run the built-in example PID flight controller (example only)");
+    connect(m_actions.flightSimRun, &QAction::triggered, this, &MainWindow::toggleFlightSim);
+
+    m_actions.flightSimReset = new QAction(QIcon::fromTheme("view-refresh"), "Reset Flight Sim", this);
+    m_actions.flightSimReset->setStatusTip("Reset the quadcopter physics to the initial state");
+    connect(m_actions.flightSimReset, &QAction::triggered, this, &MainWindow::resetFlightSim);
+
+    m_actions.flightSimLink = new QAction(QIcon::fromTheme("media-seek-forward"), "Quadcopter Loop (Firmware <-> Physics)", this);
+    m_actions.flightSimLink->setCheckable(true);
+    m_actions.flightSimLink->setStatusTip("While emulating: feed physics IMU data to the MPU6050 and map firmware PWM outputs to the quadcopter motors");
+    connect(m_actions.flightSimLink, &QAction::triggered, this, &MainWindow::toggleQuadLoop);
+
     // Tools
     m_actions.settings = new QAction(QIcon::fromTheme("preferences-system"), "Settings...", this);
     m_actions.settings->setShortcut(QKeySequence(Qt::ControlModifier | Qt::Key_Comma));
@@ -264,6 +343,8 @@ void MainWindow::setupMenus() {
     m_fileMenu = menuBar()->addMenu("&File");
     m_editMenu = menuBar()->addMenu("&Edit");
     m_buildMenu = menuBar()->addMenu("&Build");
+    m_emulateMenu = menuBar()->addMenu("&Emulate");
+    m_debugMenu = menuBar()->addMenu("&Debug");
     m_viewMenu = menuBar()->addMenu("&View");
     m_toolsMenu = menuBar()->addMenu("&Tools");
     m_helpMenu = menuBar()->addMenu("&Help");
@@ -298,6 +379,14 @@ void MainWindow::setupMenus() {
     m_editMenu->addAction(m_actions.paste);
     m_editMenu->addSeparator();
     m_editMenu->addAction(m_actions.find);
+
+    // Basic formatting support (spec 10.1) via clang-format
+    m_editMenu->addSeparator();
+    m_actions.formatDocument = new QAction(tr("Format Document"), this);
+    m_actions.formatDocument->setShortcut(QKeySequence(Qt::SHIFT | Qt::ALT | Qt::Key_F));
+    m_actions.formatDocument->setStatusTip(tr("Format the current document with clang-format"));
+    connect(m_actions.formatDocument, &QAction::triggered, this, &MainWindow::formatDocument);
+    m_editMenu->addAction(m_actions.formatDocument);
     m_editMenu->addAction(m_actions.replace);
 
     // Build menu
@@ -313,10 +402,90 @@ void MainWindow::setupMenus() {
     m_buildMenu->addAction(m_actions.verifyFlash);
     m_buildMenu->addAction(m_actions.listDevices);
 
+    // Emulate menu
+    m_emulateMenu->addAction(m_actions.emulateRun);
+    m_emulateMenu->addAction(m_actions.emulatePause);
+    m_emulateMenu->addAction(m_actions.emulateStop);
+    m_emulateMenu->addAction(m_actions.emulateReset);
+
+    // Example flight simulation
+    m_emulateMenu->addSeparator();
+    m_emulateMenu->addAction(m_actions.flightMonitor);
+    m_emulateMenu->addAction(m_actions.flightSimRun);
+    m_emulateMenu->addAction(m_actions.flightSimReset);
+    m_emulateMenu->addAction(m_actions.flightSimLink);
+    m_emulateMenu->addSeparator();
+    QMenu* speedMenu = m_emulateMenu->addMenu("Simulation Speed");
+    auto* speedGroup = new QActionGroup(this);
+    speedGroup->setExclusive(true);
+    const QStringList speedLabels = {"0.25x", "0.5x", "1x", "2x"};
+    const QList<double> speedValues = {0.25, 0.5, 1.0, 2.0};
+    for (int i = 0; i < speedLabels.size(); ++i) {
+        QAction* speedAction = speedMenu->addAction(speedLabels[i]);
+        speedAction->setCheckable(true);
+        speedAction->setData(speedValues[i]);
+        speedAction->setChecked(i == 2);
+        speedGroup->addAction(speedAction);
+        m_actions.simSpeedActions[i] = speedAction;
+    }
+    connect(speedGroup, &QActionGroup::triggered, this, &MainWindow::setSimSpeed);
+
+    // Disturbances (spec 12.10): wind, motor failure, battery voltage
+    QMenu* disturbMenu = m_emulateMenu->addMenu("Disturbances");
+
+    QMenu* windMenu = disturbMenu->addMenu("Wind");
+    auto* windGroup = new QActionGroup(this);
+    windGroup->setExclusive(true);
+    const QStringList windLabels = {"None", "Light (3 m/s)", "Strong (8 m/s)"};
+    const QList<double> windSpeeds = {0.0, 3.0, 8.0};
+    for (int i = 0; i < windLabels.size(); ++i) {
+        QAction* a = windMenu->addAction(windLabels[i]);
+        a->setCheckable(true);
+        a->setData(windSpeeds[i]);
+        a->setChecked(i == 0);
+        windGroup->addAction(a);
+    }
+    connect(windGroup, &QActionGroup::triggered, this, &MainWindow::applyWindPreset);
+
+    QMenu* motorMenu = disturbMenu->addMenu("Motor Failure");
+    auto* motorGroup = new QActionGroup(this);
+    motorGroup->setExclusive(true);
+    for (int i = -1; i < 4; ++i) {
+        QAction* a = motorMenu->addAction(i < 0 ? QStringLiteral("None")
+                                                : QString("Motor %1").arg(i + 1));
+        a->setCheckable(true);
+        a->setData(i);
+        a->setChecked(i == -1);
+        motorGroup->addAction(a);
+    }
+    connect(motorGroup, &QActionGroup::triggered, this, &MainWindow::applyMotorFailure);
+
+    QMenu* batteryMenu = disturbMenu->addMenu("Battery");
+    auto* batteryGroup = new QActionGroup(this);
+    batteryGroup->setExclusive(true);
+    const QStringList batteryLabels = {"Model (default)", "Full (16.8 V)", "Low (14.0 V)"};
+    const QList<double> batteryVolts = {0.0, 16.8, 14.0};
+    for (int i = 0; i < batteryLabels.size(); ++i) {
+        QAction* a = batteryMenu->addAction(batteryLabels[i]);
+        a->setCheckable(true);
+        a->setData(batteryVolts[i]);
+        a->setChecked(i == 0);
+        batteryGroup->addAction(a);
+    }
+    connect(batteryGroup, &QActionGroup::triggered, this, &MainWindow::applyBatteryPreset);
+
+    disturbMenu->addSeparator();
+    QAction* randomTiltAction = disturbMenu->addAction("Reset with Random Tilt");
+    connect(randomTiltAction, &QAction::triggered, this, &MainWindow::resetWithRandomTilt);
+
+    // Debug menu
+    m_debugMenu->addAction(m_actions.debugGdbServer);
+
     // View menu
     m_viewMenu->addAction(m_actions.showProjectExplorer);
     m_viewMenu->addAction(m_actions.showOutputConsole);
     m_viewMenu->addAction(m_actions.showProblemsPanel);
+    // (Serial Monitor / Peripherals toggle actions are added in setupDockWidgets)
     m_viewMenu->addSeparator();
     m_viewMenu->addAction(m_actions.showWelcomeView);
 
@@ -424,6 +593,40 @@ void MainWindow::setupDockWidgets() {
     tabifyDockWidget(m_outputConsoleDock, m_problemsPanelDock);
     m_outputConsoleDock->raise();
 
+    // Serial Monitor (terminal view, tabbed next to Output/Problems)
+    m_serialMonitor = new SerialMonitor(this);
+    m_serialMonitorDock = new QDockWidget("Serial Monitor", this);
+    m_serialMonitorDock->setObjectName("serialMonitorDock");
+    m_serialMonitorDock->setWidget(m_serialMonitor);
+    m_serialMonitorDock->setAllowedAreas(Qt::BottomDockWidgetArea | Qt::TopDockWidgetArea);
+    addDockWidget(Qt::BottomDockWidgetArea, m_serialMonitorDock);
+    tabifyDockWidget(m_problemsPanelDock, m_serialMonitorDock);
+
+    // Peripheral View (live register view during emulation)
+    m_peripheralView = new PeripheralView(this);
+    m_peripheralView->setEmulator(m_emulator.get());
+    m_peripheralViewDock = new QDockWidget("Peripherals", this);
+    m_peripheralViewDock->setObjectName("peripheralViewDock");
+    m_peripheralViewDock->setWidget(m_peripheralView);
+    m_peripheralViewDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    addDockWidget(Qt::RightDockWidgetArea, m_peripheralViewDock);
+
+    // View menu toggles for the new docks - toggleViewAction() tracks dock
+    // state correctly (including tabified docks behind another tab)
+    m_viewMenu->addAction(m_serialMonitorDock->toggleViewAction());
+    m_viewMenu->addAction(m_peripheralViewDock->toggleViewAction());
+
+    // Debugger dock (registers / memory / session log + GDB server status)
+    m_debuggerView = new DebuggerView(this);
+    m_debuggerView->setEmulator(m_emulator.get());
+    m_debuggerViewDock = new QDockWidget("Debugger", this);
+    m_debuggerViewDock->setObjectName("debuggerViewDock");
+    m_debuggerViewDock->setWidget(m_debuggerView);
+    m_debuggerViewDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    addDockWidget(Qt::RightDockWidgetArea, m_debuggerViewDock);
+    tabifyDockWidget(m_peripheralViewDock, m_debuggerViewDock);
+    m_viewMenu->addAction(m_debuggerViewDock->toggleViewAction());
+
     // Welcome View (as central widget when no project)
     m_welcomeView = new WelcomeView(this);
     // We'll show it by setting as central widget temporarily
@@ -499,6 +702,22 @@ void MainWindow::setupConnections() {
             this, [this](const BuildManager::BuildResult& result) {
                 onBuildFinished(result);
             });
+    // Connect build parser messages to problems panel (using lambda for type conversion)
+    connect(m_buildManager.get(), &BuildManager::messageParsed,
+            m_problemsPanel, [this](const BuildParser::ParsedMessage& msg) {
+                m_problemsPanel->addProblem(msg);
+            });
+    // Click-to-jump: resolve build-relative paths against the project tree
+    connect(m_problemsPanel, &ProblemsPanel::problemActivated,
+            this, [this](const QString& file, int line, int column) {
+                QString resolved = resolveSourcePath(file);
+                if (resolved.isEmpty()) {
+                    m_statusLabel->setText("Source file not found: " + file);
+                    return;
+                }
+                m_editorManager->openFileAtLine(resolved, line, column);
+                m_statusLabel->setText(QString("Jumped to %1:%2").arg(file).arg(line));
+            });
 
     // Editor tabs
     connect(m_editorTabs, &QTabWidget::currentChanged,
@@ -510,6 +729,76 @@ void MainWindow::setupConnections() {
                     }
                 }
                 updateActions();
+            });
+
+    // Welcome view shortcuts
+    connect(m_welcomeView, &WelcomeView::newProjectRequested, this, &MainWindow::newProject);
+    connect(m_welcomeView, &WelcomeView::openProjectRequested, this, &MainWindow::openProject);
+    connect(m_welcomeView, &WelcomeView::openSettingsRequested, this, &MainWindow::showSettings);
+
+    // Fresh-machine onboarding: surface missing tools on the welcome screen
+    {
+        QStringList missing;
+        for (const auto& item : BuildManager::checkEnvironment()) {
+            if (!item.ok) {
+                missing << (item.name + ": " + item.detail);
+            }
+        }
+        if (!missing.isEmpty()) {
+            m_welcomeView->setEnvironmentWarnings(missing);
+        }
+    }
+
+    // Note: dock visibility is tracked by each dock's toggleViewAction()
+    // (see setupDockWidgets). A custom visibilityChanged -> setChecked link
+    // would wrongly close tabified docks whose tab is simply not current.
+
+    // Emulator status
+    connect(m_emulator.get(), &Emulator::stateChanged,
+            this, [this](Emulator::State state) {
+                switch (state) {
+                    case Emulator::State::Running:
+                        m_peripheralView->startLiveUpdates();
+                        m_debuggerView->startLiveUpdates();
+                        m_statusLabel->setText("Emulation running");
+                        break;
+                    case Emulator::State::Paused:
+                        m_peripheralView->stopLiveUpdates();
+                        m_debuggerView->stopLiveUpdates();
+                        m_debuggerView->refresh();
+                        m_statusLabel->setText("Emulation paused");
+                        break;
+                    case Emulator::State::Stopped:
+                        m_peripheralView->stopLiveUpdates();
+                        m_debuggerView->stopLiveUpdates();
+                        m_debuggerView->refresh();
+                        break;
+                    case Emulator::State::Error:
+                        m_peripheralView->stopLiveUpdates();
+                        m_debuggerView->stopLiveUpdates();
+                        m_debuggerView->refresh();
+                        break;
+                }
+                updateActions();
+            });
+    connect(m_emulator.get(), &Emulator::errorOccurred,
+            this, [this](const QString& error) {
+                m_outputConsole->appendOutput("Emulator error: " + error, true);
+                m_debuggerView->log("Emulator error: " + error);
+            });
+    connect(m_emulator.get(), &Emulator::executionStopped,
+            this, [this](uint32_t pc, const QString& reason) {
+                m_statusLabel->setText(
+                    QString("Emulation stopped at 0x%1: %2").arg(pc, 8, 16, QChar('0')).arg(reason));
+                m_debuggerView->log(
+                    QString("Execution stopped at 0x%1: %2").arg(pc, 8, 16, QChar('0')).arg(reason));
+                m_debuggerView->refresh();
+            });
+    connect(m_emulator.get(), &Emulator::breakpointHit,
+            this, [this](uint32_t address) {
+                m_debuggerView->log(
+                    QString("Breakpoint hit at 0x%1").arg(address, 8, 16, QChar('0')));
+                m_debuggerView->refresh();
             });
 }
 
@@ -532,7 +821,77 @@ void MainWindow::applySettingsToUI() {
     m_actions.showProjectExplorer->setChecked(true);
     m_actions.showOutputConsole->setChecked(true);
     m_actions.showProblemsPanel->setChecked(true);
+    m_serialMonitorDock->toggleViewAction()->setChecked(true);
+    m_peripheralViewDock->toggleViewAction()->setChecked(true);
     m_actions.showWelcomeView->setChecked(!m_projectManager->hasProject());
+
+    // UI visibility options from settings
+    statusBar()->setVisible(uiSettings.showStatusBar);
+    for (QToolBar* toolbar : findChildren<QToolBar*>()) {
+        toolbar->setVisible(uiSettings.showToolBar);
+    }
+    // uiSettings.theme and uiSettings.language are stored for future use
+}
+
+QString MainWindow::loadStylesheet(const QString& theme) {
+    initPicoLabResources();
+    QString style;
+    QFile styleFile(":/styles/picolab.qss");
+    if (styleFile.open(QFile::ReadOnly | QFile::Text)) {
+        style = QTextStream(&styleFile).readAll();
+    } else {
+        // Fallback: filesystem location (development builds)
+        QFile devStyleFile(picolab::Paths::appDataDir() + "/../resources/styles/picolab.qss");
+        if (devStyleFile.open(QFile::ReadOnly | QFile::Text)) {
+            style = QTextStream(&devStyleFile).readAll();
+        }
+    }
+
+    if (theme.compare("light", Qt::CaseInsensitive) == 0) {
+        // DESIGN_PLAN light theme: inverted luminance, same hue relationships.
+        // The stylesheet is written with the dark palette; substitute the
+        // palette hexes so every rule (including future ones) follows along.
+        style.replace("#0D0F11", "#F5F6F7"); // bg-deep: clean PCB
+        style.replace("#14181C", "#FFFFFF"); // bg-elevated: white solder mask
+        style.replace("#1C2229", "#ECEEF0"); // bg-hover
+        style.replace("#E8EBEF", "#1A1D21"); // fg-primary: dark silkscreen
+        style.replace("#7A848E", "#5A636B"); // fg-muted
+        style.replace("#4A525A", "#9AA1A8"); // fg-dim
+        style.replace("#2A3038", "#D8DCE0"); // border-subtle
+        style.replace("#3A4A5A", "#C9D4E0"); // selection
+        style.replace("#C87A3E", "#A05E2E"); // accent-copper: darker for contrast
+        style.replace("#9A5E2E", "#7A4A22"); // copper pressed/active
+    }
+    return style;
+}
+
+void MainWindow::applyTheme(const QString& theme) {
+    // "system" resolves to dark (DESIGN_PLAN: dark-theme native)
+    const QString resolved =
+            theme.compare("light", Qt::CaseInsensitive) == 0 ? "light" : "dark";
+    qApp->setProperty("theme", resolved);
+    qApp->setStyleSheet(loadStylesheet(resolved));
+}
+
+void MainWindow::applySettingsToComponents() {
+    // Editor settings (font, tab size, whitespace, ...) for all open editors
+    m_editorManager->applySettingsToAll(Config::instance().editorSettings());
+
+    // Build system configuration
+    Config::BuildSettings bs = Config::instance().buildSettings();
+    m_buildManager->setToolchain(bs.cmakePath, bs.ninjaPath, bs.armGccPath);
+    if (!bs.picoSdkPath.isEmpty()) {
+        m_buildManager->setPicoSdkPath(bs.picoSdkPath);
+    }
+    m_buildManager->setBuildJobs(bs.buildJobs);
+    m_buildManager->setBuildType(bs.buildType);
+    m_buildManager->setVerbose(bs.verboseBuild);
+
+    // Theme (Config ui/theme: system|light|dark)
+    applyTheme(Config::instance().uiSettings().theme);
+
+    // UI chrome
+    applySettingsToUI();
 }
 
 void MainWindow::updateWindowTitle() {
@@ -547,6 +906,201 @@ void MainWindow::updateWindowTitle() {
         }
     }
     setWindowTitle(title);
+}
+
+void MainWindow::ensureFlightSim() {
+    if (m_physicsEngine) return;
+
+    m_physicsEngine = new physics::PhysicsEngine(this);
+    physics::QuadcopterParams params;
+    physics::ImuNoiseParams imuParams;
+    m_physicsEngine->initialize(params, imuParams);
+    m_mavlinkInterface = new simulation::MavlinkInterface(this);
+    m_firmwareInterface = new simulation::FirmwareInterface(
+            m_physicsEngine, m_mavlinkInterface, this);
+}
+
+void MainWindow::showFlightMonitor() {
+    ensureFlightSim();
+    if (!m_flightMonitor) {
+        m_flightMonitor = new simulation::VisualizationWindow(
+                m_physicsEngine, m_mavlinkInterface, m_firmwareInterface, this);
+        m_flightMonitor->setWindowTitle(tr("Flight Monitor - Example PID Simulation"));
+        if (m_flightSimRunning) {
+            m_flightMonitor->start(60);
+        }
+    }
+    m_flightMonitor->show();
+    m_flightMonitor->raise();
+}
+
+void MainWindow::toggleQuadLoop(bool checked) {
+    if (checked) {
+        // The example PID sim and the user-firmware loop both drive the
+        // physics - never both at once
+        if (m_actions.flightSimRun->isChecked()) {
+            m_actions.flightSimRun->trigger();
+        }
+        ensureFlightSim();
+        if (!m_emulatorBridge) {
+            m_emulatorBridge = new simulation::EmulatorBridge(
+                    m_emulator.get(), m_physicsEngine, this);
+        }
+        m_quadLoopEnabled = true;
+        m_emulatorBridge->updateImu(); // seed sensor registers before first slice
+        m_statusLabel->setText(tr("Quadcopter loop active - firmware MPU6050 reads and PWM outputs are linked to the physics simulation"));
+    } else {
+        m_quadLoopEnabled = false;
+        m_statusLabel->setText(tr("Quadcopter loop disabled"));
+    }
+}
+
+void MainWindow::formatDocument() {
+    auto* editorWidget = qobject_cast<EditorWidget*>(m_editorTabs->currentWidget());
+    if (!editorWidget) {
+        m_statusLabel->setText(tr("No active editor to format"));
+        return;
+    }
+    if (editorWidget->formatDocument()) {
+        m_statusLabel->setText(tr("Document formatted with clang-format"));
+    } else {
+        m_statusLabel->setText(tr("clang-format not found - install it to enable formatting"));
+    }
+}
+
+void MainWindow::applyWindPreset(QAction* action) {
+    ensureFlightSim();
+    const float speed = float(action->data().toDouble());
+    m_physicsEngine->setWind(QVector3D(speed, 0, 0));
+    m_statusLabel->setText(speed > 0.0f
+            ? tr("Wind disturbance: %1 m/s").arg(speed)
+            : tr("Wind disturbance off"));
+}
+
+void MainWindow::applyMotorFailure(QAction* action) {
+    ensureFlightSim();
+    const int motor = action->data().toInt();
+    m_physicsEngine->clearMotorFailures();
+    if (motor >= 0 && motor < 4) {
+        m_physicsEngine->setMotorFailure(motor, true);
+        m_statusLabel->setText(tr("Motor %1 failure injected").arg(motor + 1));
+    } else {
+        m_statusLabel->setText(tr("Motor failure cleared"));
+    }
+}
+
+void MainWindow::applyBatteryPreset(QAction* action) {
+    ensureFlightSim();
+    const double volts = action->data().toDouble();
+    m_physicsEngine->setBatteryVoltage(volts > 0.0 ? volts : -1.0);
+    m_statusLabel->setText(volts > 0.0
+            ? tr("Battery fixed at %1 V").arg(volts)
+            : tr("Battery model restored"));
+}
+
+void MainWindow::resetWithRandomTilt() {
+    ensureFlightSim();
+    m_physicsEngine->reset();
+    physics::State state;
+    auto* rng = QRandomGenerator::global();
+    state.orientation = QQuaternion::fromEulerAngles(
+            float(rng->generateDouble() * 40.0 - 20.0),
+            float(rng->generateDouble() * 40.0 - 20.0), 0.0f);
+    m_physicsEngine->setInitialState(state);
+    m_statusLabel->setText(tr("Flight sim reset with a random tilt"));
+}
+
+void MainWindow::toggleFlightSim(bool checked) {
+    if (checked && m_actions.flightSimLink->isChecked()) {
+        m_actions.flightSimLink->trigger();
+    }
+    ensureFlightSim();
+    if (checked) {
+        m_firmwareInterface->setTimeScale(m_simSpeed);
+        m_firmwareInterface->setFlightMode(
+                simulation::FirmwareInterface::FlightMode::STABILIZE);
+        m_firmwareInterface->setTargetAttitude(0.0f, 0.0f, 0.0f);
+        m_firmwareInterface->setThrottle(0.55f);
+        m_firmwareInterface->setArmed(true);
+        m_firmwareInterface->start();
+        m_flightSimRunning = true;
+        if (m_flightMonitor) {
+            m_flightMonitor->start(60);
+        }
+        m_statusLabel->setText(tr("Example flight simulation running (built-in PID controller)"));
+    } else {
+        m_firmwareInterface->stop();
+        m_flightSimRunning = false;
+        if (m_flightMonitor) {
+            m_flightMonitor->stop();
+        }
+        m_statusLabel->setText(tr("Example flight simulation stopped"));
+    }
+}
+
+void MainWindow::resetFlightSim() {
+    if (!m_physicsEngine) return;
+    const bool wasRunning = m_flightSimRunning;
+    if (wasRunning) {
+        m_actions.flightSimRun->trigger(); // stop
+    }
+    m_physicsEngine->reset();
+    if (wasRunning) {
+        m_actions.flightSimRun->trigger(); // restart
+    }
+}
+
+void MainWindow::setSimSpeed(QAction* action) {
+    if (!action) return;
+    m_simSpeed = action->data().toDouble();
+    if (m_firmwareInterface) {
+        m_firmwareInterface->setTimeScale(m_simSpeed);
+    }
+    m_statusLabel->setText(tr("Simulation speed: %1x").arg(m_simSpeed));
+}
+
+void MainWindow::toggleGdbServer(bool checked) {
+    if (!m_emulator) return;
+
+    constexpr quint16 kGdbPort = 3333;
+
+    if (!checked) {
+        m_emulator->stopRspServer();
+        m_debuggerView->setServerStatus(tr("GDB server: stopped"));
+        m_debuggerView->log(tr("GDB server stopped"));
+        return;
+    }
+
+    m_emulator->startRspServer(kGdbPort);
+    if (!m_emulator->isRspServerRunning()) {
+        m_debuggerView->setServerStatus(tr("GDB server: failed to start"));
+        m_debuggerView->log(tr("GDB server failed to start on port %1").arg(kGdbPort));
+        m_actions.debugGdbServer->setChecked(false);
+        return;
+    }
+
+    m_debuggerView->setServerStatus(tr("GDB server: listening on :%1").arg(kGdbPort));
+    m_debuggerView->log(tr("GDB server listening on port %1 - attach with: gdb-multiarch -ex \"target remote :%1\"")
+                            .arg(kGdbPort));
+
+    if (!m_rspSignalsConnected) {
+        if (auto* rsp = m_emulator->rspServer()) {
+            connect(rsp, &RspServer::clientConnected, this, [this]() {
+                m_debuggerView->setServerStatus(tr("GDB server: gdb client connected"));
+                m_debuggerView->log(tr("GDB client connected"));
+            });
+            connect(rsp, &RspServer::clientDisconnected, this, [this]() {
+                m_debuggerView->setServerStatus(m_emulator->isRspServerRunning()
+                        ? tr("GDB server: listening (client detached)")
+                        : tr("GDB server: stopped"));
+                m_debuggerView->log(tr("GDB client disconnected"));
+            });
+            connect(rsp, &RspServer::errorOccurred, this, [this](const QString& error) {
+                m_debuggerView->log(tr("GDB server error: %1").arg(error));
+            });
+            m_rspSignalsConnected = true;
+        }
+    }
 }
 
 void MainWindow::updateActions() {
@@ -576,6 +1130,8 @@ void MainWindow::updateActions() {
     m_actions.clean->setEnabled(hasProject && !isBuilding);
     m_actions.cancelBuild->setEnabled(isBuilding);
 
+    m_actions.debugGdbServer->setChecked(m_emulator && m_emulator->isRspServerRunning());
+
     // Flash actions need project and artifacts
     bool hasArtifacts = hasProject && m_projectManager->currentProject() &&
                        !m_buildManager->findUf2File(m_projectManager->currentProject()->activeBuildTarget()).isEmpty();
@@ -583,6 +1139,15 @@ void MainWindow::updateActions() {
     m_actions.flashPicotool->setEnabled(hasProject && !isBuilding);
     m_actions.verifyFlash->setEnabled(hasProject && !isBuilding);
     m_actions.listDevices->setEnabled(!isBuilding);
+
+    // Emulation actions
+    bool emuRunning = m_emulator && m_emulator->state() == Emulator::State::Running;
+    bool emuPaused = m_emulator && m_emulator->state() == Emulator::State::Paused;
+    m_actions.emulateRun->setEnabled(hasProject && !isBuilding && !emuRunning);
+    m_actions.emulatePause->setEnabled(emuRunning || emuPaused);
+    m_actions.emulatePause->setText(emuPaused ? "Resume" : "Pause");
+    m_actions.emulateStop->setEnabled(emuRunning || emuPaused);
+    m_actions.emulateReset->setEnabled(hasProject && !isBuilding && !emuRunning);
 
     updateWindowTitle();
 }
@@ -659,18 +1224,15 @@ void MainWindow::updateRecentProjectsMenu() {
 
 // Slot implementations
 void MainWindow::newProject() {
-    // Show new project dialog
-    QString name = QFileDialog::getSaveFileName(this, "New Project",
-        Paths::projectsDir(),
-        "PicoLab Project (*.picolab)");
-    if (name.isEmpty()) return;
+    // Project wizard with template selection
+    ProjectWizard wizard(this);
+    wizard.setProjectManager(m_projectManager.get());
+    if (wizard.exec() != QDialog::Accepted) return;
 
-    QFileInfo info(name);
-    QString projectName = info.baseName();
-    QString projectDir = info.absolutePath();
-
-    if (m_projectManager->createProject(projectName, projectDir)) {
-        m_statusLabel->setText(QString("Project created: %1").arg(projectName));
+    if (m_projectManager->hasProject()) {
+        Project* project = m_projectManager->currentProject();
+        QString name = project ? project->metadata().displayName : QString("project");
+        m_statusLabel->setText(QString("Project created: %1").arg(name));
     }
 }
 
@@ -943,6 +1505,109 @@ void MainWindow::toggleProblemsPanel(bool checked) {
     m_problemsPanelDock->setVisible(checked);
 }
 
+void MainWindow::runEmulation() {
+    if (!m_projectManager->hasProject()) {
+        QMessageBox::information(this, "Emulation", "Open a project first.");
+        return;
+    }
+
+    Project* project = m_projectManager->currentProject();
+    QString target = project->activeBuildTarget();
+    QString elfPath = m_buildManager->findElfFile(target);
+    if (elfPath.isEmpty()) {
+        QMessageBox::information(this, "Emulation",
+            QString("No firmware ELF found for target '%1'.\nBuild the project first.").arg(target));
+        return;
+    }
+
+    m_outputConsole->appendOutput("Loading firmware: " + elfPath, false);
+    if (!m_emulator->loadFirmware(elfPath)) {
+        m_outputConsole->appendOutput("Failed to load firmware: " + m_emulator->lastError(), true);
+        return;
+    }
+
+    m_peripheralViewDock->show();
+    m_peripheralViewDock->raise();
+
+    m_emulator->start();
+    m_emulationTimer->start();
+    m_peripheralView->startLiveUpdates();
+    m_statusLabel->setText("Emulation running");
+    updateActions();
+}
+
+void MainWindow::pauseEmulation() {
+    if (!m_emulator) return;
+
+    if (m_emulator->state() == Emulator::State::Running) {
+        m_emulator->pause();
+        m_emulationTimer->stop();
+        m_peripheralView->stopLiveUpdates();
+    } else if (m_emulator->state() == Emulator::State::Paused) {
+        m_emulator->resume();
+        m_emulationTimer->start();
+        m_peripheralView->startLiveUpdates();
+    }
+    updateActions();
+}
+
+void MainWindow::stopEmulation() {
+    if (!m_emulator) return;
+
+    m_emulationTimer->stop();
+    m_peripheralView->stopLiveUpdates();
+    if (m_emulator->state() != Emulator::State::Stopped) {
+        m_emulator->stop();
+        m_statusLabel->setText("Emulation stopped");
+    }
+    updateActions();
+}
+
+void MainWindow::resetEmulation() {
+    if (!m_emulator) return;
+
+    m_emulationTimer->stop();
+    m_peripheralView->stopLiveUpdates();
+
+    // Reload the firmware so the MCU starts from a clean state
+    Project* project = m_projectManager->currentProject();
+    if (project) {
+        QString elfPath = m_buildManager->findElfFile(project->activeBuildTarget());
+        if (!elfPath.isEmpty()) {
+            m_emulator->loadFirmware(elfPath);
+        }
+    }
+    m_emulator->reset();
+    m_peripheralView->refresh();
+    m_statusLabel->setText("Emulation reset");
+    updateActions();
+}
+
+void MainWindow::onEmulationTick() {
+    if (!m_emulator || m_emulator->state() != Emulator::State::Running) return;
+
+    // Quadcopter loop: fresh sensor data before the firmware slice...
+    if (m_quadLoopEnabled && m_emulatorBridge) {
+        m_emulatorBridge->updateImu();
+    }
+
+    // Execute a slice of firmware; the timer drives continuous execution
+    Cpu::RunResult result = m_emulator->run(static_cast<uint32_t>(20000 * m_simSpeed));
+
+    // ...and the firmware's PWM outputs drive the physics after it
+    if (m_quadLoopEnabled && m_emulatorBridge && m_physicsEngine) {
+        physics::ControlInputs inputs = m_emulatorBridge->readMotorCommands();
+        inputs.dt = 0.016 * m_simSpeed;
+        m_physicsEngine->step(inputs.dt, inputs);
+    }
+    if (!result.success && m_emulator->state() == Emulator::State::Error) {
+        m_emulationTimer->stop();
+        m_peripheralView->stopLiveUpdates();
+        m_outputConsole->appendOutput("Emulation halted: " + m_emulator->lastError(), true);
+        updateActions();
+    }
+}
+
 void MainWindow::toggleWelcomeView(bool checked) {
     if (checked && !m_projectManager->hasProject()) {
         setCentralWidget(m_welcomeView);
@@ -958,8 +1623,9 @@ void MainWindow::toggleWelcomeView(bool checked) {
 void MainWindow::showSettings() {
     SettingsDialog dialog(this);
     if (dialog.exec() == QDialog::Accepted) {
-        // Apply settings
-        m_editorManager->applySettingsToAll(Config::instance().editorSettings());
+        // Push the settings into the live components
+        applySettingsToComponents();
+        m_statusLabel->setText("Settings applied");
     }
 }
 
@@ -1043,6 +1709,34 @@ void MainWindow::onBuildFinished(const BuildManager::BuildResult& result) {
     updateActions();
 }
 
+QString MainWindow::resolveSourcePath(const QString& file) const {
+    if (file.isEmpty()) return QString();
+
+    QFileInfo direct(file);
+    if (direct.isAbsolute() && direct.exists()) {
+        return direct.absoluteFilePath();
+    }
+
+    if (m_projectManager->hasProject()) {
+        QString projectDir = m_projectManager->currentProject()->projectDir();
+
+        // Build paths are often relative to the build or project directory
+        QFileInfo inProject(projectDir + "/" + file);
+        if (inProject.exists()) {
+            return inProject.absoluteFilePath();
+        }
+
+        // Fall back to locating the file by name in the project tree
+        QDirIterator it(projectDir, {QFileInfo(file).fileName()},
+                        QDir::Files, QDirIterator::Subdirectories);
+        if (it.hasNext()) {
+            return it.next();
+        }
+    }
+
+    return QString();
+}
+
 void MainWindow::closeEvent(QCloseEvent* event) {
     // Check for modified files
     for (Editor* editor : m_editorManager->editors()) {
@@ -1060,6 +1754,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     }
 
     saveSettings();
+    stopEmulation();
     Config::instance().sync();
     event->accept();
 }

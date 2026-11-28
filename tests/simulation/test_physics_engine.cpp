@@ -217,6 +217,84 @@ private slots:
         QVERIFY(battery.soc < 1.0);
     }
 
+    void testWindDisturbance() {
+        PhysicsEngine engine;
+        QuadcopterParams params;
+        ImuNoiseParams imuParams;
+        engine.initialize(params, imuParams);
+
+        ControlInputs inputs; // motors off
+        engine.setWind(QVector3D(5, 0, 0)); // 5 m/s wind along North
+        for (int i = 0; i < 2000; ++i) {
+            engine.step(0.001, inputs);
+        }
+        // Drag on the air-relative flow pushes the craft along the wind
+        QVERIFY(std::abs(engine.state().velocity.x()) > 1e-4);
+        QCOMPARE(engine.state().velocity.y(), 0.0f);
+
+        // Without wind there is no lateral drift
+        PhysicsEngine still;
+        still.initialize(params, imuParams);
+        for (int i = 0; i < 2000; ++i) {
+            still.step(0.001, inputs);
+        }
+        QCOMPARE(still.state().velocity.x(), 0.0f);
+    }
+
+    void testMotorFailure() {
+        PhysicsEngine engine;
+        QuadcopterParams params;
+        ImuNoiseParams imuParams;
+        engine.initialize(params, imuParams);
+        engine.setMotorFailure(1, true);
+
+        ControlInputs inputs;
+        for (int i = 0; i < 4; ++i) {
+            inputs.motorCmds[i] = 0.55;
+        }
+        for (int i = 0; i < 500; ++i) {
+            engine.step(0.001, inputs);
+        }
+
+        auto rpms = engine.getMotorRpms();
+        QCOMPARE(rpms[1], 0.0);      // failed motor stays at zero
+        QVERIFY(rpms[0] > 1000.0);   // healthy motors spin up
+        QVERIFY(rpms[2] > 1000.0);
+
+        // Failure is clearable
+        engine.clearMotorFailures();
+        for (int i = 0; i < 500; ++i) {
+            engine.step(0.001, inputs);
+        }
+        QVERIFY(engine.getMotorRpms()[1] > 1000.0);
+    }
+
+    void testBatteryVoltageOverride() {
+        PhysicsEngine engine;
+        QuadcopterParams params;
+        ImuNoiseParams imuParams;
+        engine.initialize(params, imuParams);
+
+        ControlInputs inputs;
+        for (int i = 0; i < 4; ++i) {
+            inputs.motorCmds[i] = 0.5;
+        }
+        engine.setBatteryVoltage(14.0);
+        for (int i = 0; i < 500; ++i) {
+            engine.step(0.001, inputs);
+        }
+        // Fixed at 14 V minus the (small) load sag
+        QVERIFY(engine.getBatteryState().voltage <= 14.0 + 1e-6);
+        QVERIFY(engine.getBatteryState().voltage > 13.0);
+
+        // <= 0 restores the normal battery model (~16.8 V pack)
+        engine.setBatteryVoltage(-1.0);
+        for (int i = 0; i < 10; ++i) {
+            engine.step(0.001, inputs);
+        }
+        QVERIFY(engine.getBatteryState().voltage > 16.0);
+    }
+
     void testSensorFusion() {
         PhysicsEngine engine;
         QuadcopterParams params;

@@ -1,5 +1,12 @@
 <RCC>
     <qresource prefix="/">
         <file>icons/picolab.svg</file>
+        <file>icons/close.svg</file>
+        <file>icons/undock.svg</file>
+        <file>icons/close-small.svg</file>
+        <file>icons/check.svg</file>
+        <file>icons/chevron-down.svg</file>
+        <file>icons/chevron-up.svg</file>
+        <file>styles/picolab.qss</file>
     </qresource>
 </RCC>

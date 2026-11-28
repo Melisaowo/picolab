@@ -154,6 +154,43 @@ private slots:
             }
         }
     }
+
+    void testCreateProjectFromWizard() {
+        QTemporaryDir tempDir;
+        QVERIFY(tempDir.isValid());
+
+        ProjectManager manager;
+        ProjectManager::CreateProjectParams params;
+        params.name = "WizardProject";
+        params.path = tempDir.path();
+        params.displayName = "Wizard Project";
+        params.templateId = "blink";
+        params.boardType = "pico";
+        params.sdkPath = tempDir.path() + "/fake-sdk";
+
+        Project* project = manager.createProjectFromWizard(params);
+        QVERIFY(project != nullptr);
+        QVERIFY(manager.hasProject());
+
+        QString projectDir = tempDir.path() + "/WizardProject";
+        QVERIFY(QDir(projectDir).exists());
+        QVERIFY(QFile::exists(projectDir + "/CMakeLists.txt"));  // from template
+        QVERIFY(QFile::exists(projectDir + "/src/main.c"));      // from template
+        QVERIFY(QFile::exists(project->projectFilePath()));
+
+        QCOMPARE(project->metadata().displayName, QString("Wizard Project"));
+        QVERIFY(!project->sourceFiles().isEmpty());
+
+        // Selected SDK path is remembered in the config
+        QCOMPARE(Config::instance().buildSettings().picoSdkPath, params.sdkPath);
+
+        // Unknown template must fail cleanly and leave no project behind
+        ProjectManager::CreateProjectParams bad = params;
+        bad.name = "BadProject";
+        bad.templateId = "does-not-exist";
+        QVERIFY(manager.createProjectFromWizard(bad) == nullptr);
+        QVERIFY(!QDir(tempDir.path() + "/BadProject").exists());
+    }
 };
 
 QTEST_MAIN(TestProject)

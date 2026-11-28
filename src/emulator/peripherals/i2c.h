@@ -81,6 +81,7 @@ signals:
     void errorOccurred(const QString& error);
 
 private:
+    void resetTransactionState();
     struct InternalState;
     std::unique_ptr<InternalState> m_impl;
 };

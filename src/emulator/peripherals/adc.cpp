@@ -5,7 +5,7 @@
 
 Q_DECLARE_LOGGING_CATEGORY(emulatorLog)
 
-#define ADC_DEBUG 1
+#define ADC_DEBUG 0
 
 namespace picolab {
 

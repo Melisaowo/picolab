@@ -11,6 +11,7 @@
 #include <QProgressBar>
 #include <QLabel>
 #include <QApplication>
+#include <QTimer>
 #include <memory>
 #include "buildmanager.h"
 
@@ -23,7 +24,20 @@ class OutputConsole;
 class ProblemsPanel;
 class WelcomeView;
 class SettingsDialog;
+class SerialMonitor;
+class PeripheralView;
+class DebuggerView;
 class Editor;
+class Emulator;
+namespace physics {
+class PhysicsEngine;
+}
+namespace simulation {
+class MavlinkInterface;
+class FirmwareInterface;
+class VisualizationWindow;
+class EmulatorBridge;
+}
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -34,6 +48,11 @@ public:
 
     // Initialize subsystems
     void initialize();
+
+    // Theme support (DESIGN_PLAN: dark native, light secondary). The light
+    // theme is the same stylesheet with the palette substituted.
+    static QString loadStylesheet(const QString& theme);
+    void applyTheme(const QString& theme);
 
     // Access to managers
     EditorManager* editorManager() const;
@@ -85,6 +104,27 @@ public slots:
     void toggleProblemsPanel(bool checked);
     void toggleWelcomeView(bool checked);
 
+    // Emulation (Emulate menu)
+    void runEmulation();
+    void pauseEmulation();
+    void stopEmulation();
+    void resetEmulation();
+
+    // Debug (Debug menu)
+    void toggleGdbServer(bool checked);
+
+    // Example quadcopter flight simulation (Emulate menu)
+    void showFlightMonitor();
+    void toggleFlightSim(bool checked);
+    void resetFlightSim();
+    void setSimSpeed(QAction* action);
+    void ensureFlightSim();
+    void toggleQuadLoop(bool checked);
+    void applyWindPreset(QAction* action);
+    void applyMotorFailure(QAction* action);
+    void applyBatteryPreset(QAction* action);
+    void resetWithRandomTilt();
+
     // Tools
     void showSettings();
     void showAbout();
@@ -103,6 +143,8 @@ protected:
 private slots:
     // Internal handlers
     void applySettingsToUI();
+    void applySettingsToComponents();
+    void onEmulationTick();
     void addEditorTab(Editor* editor);
     void removeEditorTab(Editor* editor);
     void updateRecentProjectsMenu();
@@ -124,25 +166,48 @@ private:
 
     void updateWindowTitle();
     void updateActions();
+    void formatDocument();
+    QString resolveSourcePath(const QString& file) const;
 
     // Managers
     std::unique_ptr<EditorManager> m_editorManager;
     std::unique_ptr<ProjectManager> m_projectManager;
     std::unique_ptr<BuildManager> m_buildManager;
+    std::unique_ptr<Emulator> m_emulator;
 
     // UI Components
     ProjectExplorer* m_projectExplorer = nullptr;
     OutputConsole* m_outputConsole = nullptr;
     ProblemsPanel* m_problemsPanel = nullptr;
     WelcomeView* m_welcomeView = nullptr;
+    SerialMonitor* m_serialMonitor = nullptr;
+    PeripheralView* m_peripheralView = nullptr;
+    DebuggerView* m_debuggerView = nullptr;
 
     // Central widget (tabbed editors)
     QTabWidget* m_editorTabs = nullptr;
+
+    // Emulation
+    QTimer* m_emulationTimer = nullptr;
+    bool m_rspSignalsConnected = false;
+
+    // Example flight simulation
+    physics::PhysicsEngine* m_physicsEngine = nullptr;
+    simulation::MavlinkInterface* m_mavlinkInterface = nullptr;
+    simulation::FirmwareInterface* m_firmwareInterface = nullptr;
+    simulation::VisualizationWindow* m_flightMonitor = nullptr;
+    simulation::EmulatorBridge* m_emulatorBridge = nullptr;
+    bool m_flightSimRunning = false;
+    bool m_quadLoopEnabled = false;
+    double m_simSpeed = 1.0;
 
     // Dock widgets
     QDockWidget* m_projectExplorerDock = nullptr;
     QDockWidget* m_outputConsoleDock = nullptr;
     QDockWidget* m_problemsPanelDock = nullptr;
+    QDockWidget* m_serialMonitorDock = nullptr;
+    QDockWidget* m_peripheralViewDock = nullptr;
+    QDockWidget* m_debuggerViewDock = nullptr;
 
     // Actions
     struct Actions {
@@ -165,6 +230,7 @@ private:
         QAction* copy = nullptr;
         QAction* paste = nullptr;
         QAction* find = nullptr;
+        QAction* formatDocument = nullptr;
         QAction* replace = nullptr;
 
         // Build
@@ -186,6 +252,22 @@ private:
         QAction* showProblemsPanel = nullptr;
         QAction* showWelcomeView = nullptr;
 
+        // Emulation
+        QAction* emulateRun = nullptr;
+        QAction* emulatePause = nullptr;
+        QAction* emulateStop = nullptr;
+        QAction* emulateReset = nullptr;
+
+        // Debug
+        QAction* debugGdbServer = nullptr;
+
+        // Example flight simulation
+        QAction* flightMonitor = nullptr;
+        QAction* flightSimRun = nullptr;
+        QAction* flightSimReset = nullptr;
+        QAction* flightSimLink = nullptr;
+        QAction* simSpeedActions[4] = {nullptr};
+
         // Tools
         QAction* settings = nullptr;
         QAction* about = nullptr;
@@ -199,6 +281,8 @@ private:
     QMenu* m_fileMenu = nullptr;
     QMenu* m_editMenu = nullptr;
     QMenu* m_buildMenu = nullptr;
+    QMenu* m_emulateMenu = nullptr;
+    QMenu* m_debugMenu = nullptr;
     QMenu* m_viewMenu = nullptr;
     QMenu* m_toolsMenu = nullptr;
     QMenu* m_helpMenu = nullptr;

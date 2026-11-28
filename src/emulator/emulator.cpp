@@ -26,6 +26,15 @@
 
 Q_LOGGING_CATEGORY(emulatorLog, "picolab.emulator")
 
+namespace {
+// Debug trace stream: writes only when the picolab.emulator debug log category
+// is enabled, otherwise discards output (keeps hot-path MMIO tracing silent).
+std::ostream& emuTrace() {
+    static std::ostream nullStream(nullptr);
+    return emulatorLog().isDebugEnabled() ? std::cout : nullStream;
+}
+} // namespace
+
 namespace picolab {
 
 class Emulator::Impl {
@@ -93,10 +102,6 @@ public:
     std::unordered_set<uint32_t> loggedUnimplementedReads;
     std::unordered_set<uint32_t> loggedUnimplementedWrites;
 
-    // PC callback state
-    bool m_jumpedToMain = false;
-    bool m_clockConfigureCalled = false;
-
     Impl() {
         // Initialize memory with RP2040 memory map
         memory = createSimpleMemory();
@@ -127,121 +132,23 @@ public:
         flashRegion.executable = true;
         memory->addRegion(flashRegion);
 
-        // Add Flash alias at 0x00000000 for vector table (RP2040 boot behavior)
-        // Use a callback region that mirrors the flash at 0x10000000
-        // RP2040 only aliases first 16KB of flash at address 0
+        // Add Flash alias at 0x00000000 for vector table and bootrom access (RP2040 boot behavior)
+        // RP2040 aliases flash at 0x10000000 to 0x00000000 for the first 16KB.
+        // We extend to 128KB to cover the bootrom trampoline at 0x10001e20 (alias 0x00001e20).
+        // Simple mirror - no PC-based interception hacks.
         Memory::Region flashAliasRegion;
         flashAliasRegion.start = 0x00000000;
-        flashAliasRegion.size = 16 * 1024; // 16KB - only vector table area
+        flashAliasRegion.size = 128 * 1024; // 128KB - covers vector table + bootrom trampoline area
         flashAliasRegion.type = Memory::RegionType::Flash;
         flashAliasRegion.readable = true;
         flashAliasRegion.writable = true;
         flashAliasRegion.executable = true;
         flashAliasRegion.readCallback = [this](uint32_t addr, uint8_t* data, size_t size) -> bool {
-            // Timer hack: firmware calls timer_time_us_64(NULL) and reads timer registers from small offsets
-            // Handle reset vector reads (0x00000000-0x00000004) FIRST - do not call cpu->pc() for these
-            // This avoids virtual function call during CPU reset when registers are not initialized yet
-            if (addr >= 0x00000000 && addr < 0x00000004) {
-                return memory->read(addr + 0x10000000, data, size);
-            }
-
-            // Intercept reads at small addresses when PC is in timer polling loops
-            uint32_t pc = cpu ? cpu->pc() : 0;
-            // Debug: log ALL flash alias reads at small addresses (for debugging)
-            if (addr < 0x100) {
-                std::cout << "FLASH ALIAS READ: addr=0x" << std::hex << addr << std::dec << " size=" << size << " PC=0x" << std::hex << pc << std::dec << " cpu=" << (cpu ? "yes" : "no") << std::endl;
-            }
-            // Timer polling loops in firmware:
-            // 1. timer_time_us_64: 0x10000b7c-0x10000b8e (this firmware build - covers function + loop)
-            // 2. timer_time_us_64: 0x10000db8-0x10000dc6 (other builds)
-            // 2. I2C timeout loop: 0x10000dcc-0x10000dd6
-            // 3. busy_wait_us loop: 0x10000dbc-0x10000dee (covers LDRs at 0xdbc, 0xdc0 and loop)
-            bool inTimerLoop = (pc >= 0x10000b7c && pc <= 0x10000b8e) ||
-                                       (pc >= 0x10000db8 && pc <= 0x10000dc6) ||
-                                       (pc >= 0x10000dcc && pc <= 0x10000dd6) ||
-                                       (pc >= 0x10000dbc && pc <= 0x10000dee);
-            // if (addr < 0x100) {
-            //     std::cout << "FLASH ALIAS CHECK: addr=0x" << std::hex << addr << std::dec << " PC=0x" << std::hex << pc << std::dec << " inTimerLoop=" << inTimerLoop << std::endl;
-            // }
-            if (inTimerLoop && addr < 0x100) {
-                // std::cout << "FLASH ALIAS TIMER: addr=0x" << std::hex << addr << std::dec << " size=" << size << " PC=0x" << std::hex << pc << std::dec << std::endl;
-                static const uint64_t CYCLES_PER_TIMER_TICK = 125; // CPU 125MHz -> timer 1MHz (1 tick per 125 cycles)
-                uint64_t cycles = cpu ? cpu->getCycleCount() : 0;
-                uint64_t timerTicks = cycles / CYCLES_PER_TIMER_TICK;
-
-                // Timer registers at offsets from NULL:
-                // 0x24 (TIMER_AWL) = lower 32 bits, 0x28 (TIMER_AWH) = upper 32 bits
-                // Firmware may read 32-bit (LDR) or 16-bit (LDRH)
-                // For 32-bit reads at 0x24/0x28, return full 32-bit value
-                // For 16-bit reads at 0x12/0x14/0x24/0x26/0x28/0x2a, return appropriate halfword
-                uint32_t value = 0;
-                bool handled = false;
-
-                // 32-bit reads
-                if (addr == 0x24 && size >= 4) { // TIMER_AWL 32-bit read
-                    value = static_cast<uint32_t>(timerTicks & 0xFFFFFFFF);
-                    handled = true;
-                } else if (addr == 0x28 && size >= 4) { // TIMER_AWH 32-bit read
-                    value = static_cast<uint32_t>((timerTicks >> 32) & 0xFFFFFFFF);
-                    handled = true;
-                }
-                // 16-bit reads - handle both standard timer offsets (0x12/0x14/0x24/0x26/0x28/0x2a)
-                // and NULL-pointer offsets used by timer_time_us_64 (0x0/0x2/0x20/0x22)
-                else if (addr == 0x0 || addr == 0x12 || addr == 0x24) { // TIMER_AWL bits 0-15
-                    value = static_cast<uint32_t>(timerTicks & 0xFFFF);
-                    handled = true;
-                } else if (addr == 0x2 || addr == 0x14 || addr == 0x26) { // TIMER_AWL bits 16-31
-                    value = static_cast<uint32_t>((timerTicks >> 16) & 0xFFFF);
-                    handled = true;
-                } else if (addr == 0x20 || addr == 0x28) { // TIMER_AWH bits 32-47
-                    value = static_cast<uint32_t>((timerTicks >> 32) & 0xFFFF);
-                    handled = true;
-                } else if (addr == 0x22 || addr == 0x2a) { // TIMER_AWH bits 48-63
-                    value = static_cast<uint32_t>((timerTicks >> 48) & 0xFFFF);
-                    handled = true;
-                }
-                // Byte reads (LDRB) at 16-bit register offsets - return appropriate byte
-                else if (addr == 0x1 || addr == 0x13 || addr == 0x25) { // High byte of TIMER_AWL bits 0-15
-                    value = static_cast<uint32_t>((timerTicks >> 8) & 0xFF);
-                    handled = true;
-                } else if (addr == 0x3 || addr == 0x15 || addr == 0x27) { // High byte of TIMER_AWL bits 16-31
-                    value = static_cast<uint32_t>((timerTicks >> 24) & 0xFF);
-                    handled = true;
-                } else if (addr == 0x21 || addr == 0x29) { // High byte of TIMER_AWH bits 32-47
-                    value = static_cast<uint32_t>((timerTicks >> 40) & 0xFF);
-                    handled = true;
-                } else if (addr == 0x23 || addr == 0x2b) { // High byte of TIMER_AWH bits 48-63
-                    value = static_cast<uint32_t>((timerTicks >> 56) & 0xFF);
-                    handled = true;
-                }
-
-                if (handled) {
-                    // std::cout << "FLASH ALIAS TIMER HANDLED: addr=0x" << std::hex << addr << std::dec << " value=0x" << std::hex << value << std::dec << std::endl;
-                    if (size >= 4) {
-                        *reinterpret_cast<uint32_t*>(data) = value;
-                    } else if (size >= 2) {
-                        *reinterpret_cast<uint16_t*>(data) = value & 0xFFFF;
-                    } else {
-                        *data = value & 0xFF;
-                    }
-                    return true;
-                }
-            }
-            // Allow reads from reset vector (0x00000000-0x00000004) to go to real flash
-            // where we placed BKPT to halt on return from main()
-            if (addr >= 0x00000000 && addr < 0x00000004) {
-                return memory->read(addr + 0x10000000, data, size);
-            }
-            // Redirect other reads to flash at 0x10000000
+            // Mirror reads to flash at 0x10000000
             return memory->read(addr + 0x10000000, data, size);
         };
         flashAliasRegion.writeCallback = [this](uint32_t addr, const uint8_t* data, size_t size) -> bool {
-            // Allow writes to reset vector (0x00000000-0x00000004) to go to real flash
-            // where we place BKPT to halt on return from main()
-            if (addr >= 0x00000000 && addr < 0x00000004) {
-                return memory->write(addr + 0x10000000, data, size);
-            }
-            // Redirect other writes to flash at 0x10000000
+            // Mirror writes to flash at 0x10000000
             return memory->write(addr + 0x10000000, data, size);
         };
         memory->addRegion(flashAliasRegion);
@@ -255,29 +162,6 @@ public:
         ramRegion.readable = true;
         ramRegion.writable = true;
         ramRegion.executable = true;
-        // Add write callback to protect timer base at 0x20000220 and WHO_AM_I result at 0x20000270 from being overwritten
-        ramRegion.writeCallback = [this](uint32_t addr, const uint8_t* data, size_t size) -> bool {
-            if (addr == 0x20000220 && size >= 4) {
-                uint32_t val = *reinterpret_cast<const uint32_t*>(data);
-                if (val != 0x40054000) {
-                    qCDebug(emulatorLog) << "RAM write callback: Blocking write to timer base at 0x20000220, val=0x" << QString::number(val, 16) << " (should be 0x40054000)";
-                    // Don't allow the write - keep the correct timer base
-                    return true; // Indicate handled, but don't actually write
-                }
-            }
-            // Protect WHO_AM_I result at 0x20000270 (1 byte)
-            // Allow the initial pre-store of 0x68 (size=1, value=0x68), block all other writes
-            if (addr == 0x20000270 && size >= 1) {
-                uint8_t val = *data;
-                if (size == 1 && val == 0x68) {
-                    // Allow the pre-store
-                    return false;
-                }
-                qCDebug(emulatorLog) << "RAM write callback: Blocking write to WHO_AM_I result at 0x20000270, val=0x" << QString::number(val, 16);
-                return true; // Indicate handled, but don't actually write
-            }
-            return false; // Not handled, proceed with normal write
-        };
         memory->addRegion(ramRegion);
 
         // Add Peripheral region (1MB at 0x40000000) - will use callbacks
@@ -298,37 +182,11 @@ public:
         };
         memory->addRegion(peripheralRegion1);
 
-        // Add IO_BANK0 mirror at 0x40015000 (0x1000 bytes) - firmware bug workaround
-        // Some firmware builds incorrectly use 0x40015000+ for io_bank0_hw->io[pin].ctrl
-        // Must be added BEFORE peripheralRegion2 to take precedence
-        Memory::Region ioBank0MirrorRegion;
-        ioBank0MirrorRegion.start = 0x40015000;
-        ioBank0MirrorRegion.size = 0x1000;
-        ioBank0MirrorRegion.type = Memory::RegionType::Peripheral;
-        ioBank0MirrorRegion.readable = true;
-        ioBank0MirrorRegion.writable = true;
-        ioBank0MirrorRegion.executable = false;
-        ioBank0MirrorRegion.readCallback = [this](uint32_t addr, uint8_t* data, size_t size) -> bool {
-            // Translate address to main IO_BANK0 region
-            uint32_t translatedAddr = addr - 0x1000;
-            std::cout << "DEBUG IO_BANK0 mirror READ: addr=0x" << std::hex << addr << " -> 0x" << translatedAddr << std::dec << std::endl;
-            std::cout.flush();
-            return handleIoBank0Read(translatedAddr, data, size);
-        };
-        ioBank0MirrorRegion.writeCallback = [this](uint32_t addr, const uint8_t* data, size_t size) -> bool {
-            // Translate address to main IO_BANK0 region
-            uint32_t translatedAddr = addr - 0x1000;
-            std::cout << "DEBUG IO_BANK0 mirror WRITE: addr=0x" << std::hex << addr << " -> 0x" << translatedAddr << std::dec << std::endl;
-            std::cout.flush();
-            return handleIoBank0Write(translatedAddr, data, size);
-        };
-        memory->addRegion(ioBank0MirrorRegion);
 
-        // Peripheral region 2: 0x40015000 - 0x40028000 (76KB)
-        // Note: IO_BANK0 mirror at 0x40015000 takes first 4KB of this range
+        // Peripheral region 2: 0x40014000 - 0x40028000 (80KB)
         Memory::Region peripheralRegion2;
-        peripheralRegion2.start = 0x40015000;
-        peripheralRegion2.size = 0x13000;
+        peripheralRegion2.start = 0x40014000;
+        peripheralRegion2.size = 0x14000;
         peripheralRegion2.type = Memory::RegionType::Peripheral;
         peripheralRegion2.readable = true;
         peripheralRegion2.writable = true;
@@ -547,7 +405,7 @@ public:
         spi0Region.writable = true;
         spi0Region.executable = false;
         spi0Region.readCallback = [this](uint32_t addr, uint8_t* data, size_t size) -> bool {
-            std::cout << "[EMU SPI0] READ  addr=0x" << std::hex << addr << " size=" << size << std::dec << std::endl;
+            emuTrace() << "[EMU SPI0] READ  addr=0x" << std::hex << addr << " size=" << size << std::dec << std::endl;
             uint32_t value = 0;
             if (spiPeripheral && spiPeripheral->readRegister(addr, value)) {
                 if (size >= 4) {
@@ -557,14 +415,14 @@ public:
                 } else {
                     *data = value & 0xFF;
                 }
-                std::cout << "[EMU SPI0] READ  addr=0x" << std::hex << addr << " value=0x" << value << std::dec << std::endl;
+                emuTrace() << "[EMU SPI0] READ  addr=0x" << std::hex << addr << " value=0x" << value << std::dec << std::endl;
                 return true;
             }
-            std::cout << "[EMU SPI0] READ  FAILED addr=0x" << std::hex << addr << std::dec << std::endl;
+            emuTrace() << "[EMU SPI0] READ  FAILED addr=0x" << std::hex << addr << std::dec << std::endl;
             return false;
         };
         spi0Region.writeCallback = [this](uint32_t addr, const uint8_t* data, size_t size) -> bool {
-            std::cout << "[EMU SPI0] WRITE addr=0x" << std::hex << addr << " size=" << size << std::dec << std::endl;
+            emuTrace() << "[EMU SPI0] WRITE addr=0x" << std::hex << addr << " size=" << size << std::dec << std::endl;
             uint32_t value = 0;
             if (size >= 4) {
                 value = *reinterpret_cast<const uint32_t*>(data);
@@ -573,7 +431,7 @@ public:
             } else {
                 value = *data;
             }
-            std::cout << "[EMU SPI0] WRITE addr=0x" << std::hex << addr << " value=0x" << value << std::dec << std::endl;
+            emuTrace() << "[EMU SPI0] WRITE addr=0x" << std::hex << addr << " value=0x" << value << std::dec << std::endl;
             if (spiPeripheral && spiPeripheral->writeRegister(addr, value)) {
                 return true;
             }
@@ -747,15 +605,15 @@ public:
         padsBank0MirrorRegion.readCallback = [this](uint32_t addr, uint8_t* data, size_t size) -> bool {
             // Translate address to main PADS_BANK0 region
             uint32_t translatedAddr = addr - 0x4001c000 + 0x40028000;
-            std::cout << "DEBUG PADS_BANK0 mirror READ: addr=0x" << std::hex << addr << " -> 0x" << translatedAddr << std::dec << std::endl;
-            std::cout.flush();
+            emuTrace() << "DEBUG PADS_BANK0 mirror READ: addr=0x" << std::hex << addr << " -> 0x" << translatedAddr << std::dec << std::endl;
+            emuTrace().flush();
             return handlePadsBank0Read(translatedAddr, data, size);
         };
         padsBank0MirrorRegion.writeCallback = [this](uint32_t addr, const uint8_t* data, size_t size) -> bool {
             // Translate address to main PADS_BANK0 region
             uint32_t translatedAddr = addr - 0x4001c000 + 0x40028000;
-            std::cout << "DEBUG PADS_BANK0 mirror WRITE: addr=0x" << std::hex << addr << " -> 0x" << translatedAddr << std::dec << std::endl;
-            std::cout.flush();
+            emuTrace() << "DEBUG PADS_BANK0 mirror WRITE: addr=0x" << std::hex << addr << " -> 0x" << translatedAddr << std::dec << std::endl;
+            emuTrace().flush();
             return handlePadsBank0Write(translatedAddr, data, size);
         };
         memory->addRegion(padsBank0MirrorRegion);
@@ -814,8 +672,8 @@ public:
         timerRegion.writable = true;
         timerRegion.executable = false;
         timerRegion.readCallback = [this](uint32_t addr, uint8_t* data, size_t size) -> bool {
-            std::cout << "TIMER REGION READ: addr=0x" << std::hex << addr << std::dec << " size=" << size << std::endl;
-            std::cout.flush();
+            emuTrace() << "TIMER REGION READ: addr=0x" << std::hex << addr << std::dec << " size=" << size << std::endl;
+            emuTrace().flush();
             qCDebug(emulatorLog) << "TIMER REGION READ: addr=0x" << QString::number(addr, 16) << " size=" << size;
             uint32_t offset = addr - Timer::TIMER_BASE;
             uint32_t value = 0;
@@ -827,20 +685,20 @@ public:
                 } else {
                     *data = value & 0xFF;
                 }
-                std::cout << "  -> read handled: offset=0x" << std::hex << offset << std::dec << " value=0x" << std::hex << value << std::dec << std::endl;
-                std::cout.flush();
+                emuTrace() << "  -> read handled: offset=0x" << std::hex << offset << std::dec << " value=0x" << std::hex << value << std::dec << std::endl;
+                emuTrace().flush();
                 qCDebug(emulatorLog) << "  -> read handled: offset=0x" << QString::number(offset, 16) << " value=0x" << QString::number(value, 16);
                 return true;
             }
-            std::cout << "  -> read NOT handled: offset=0x" << std::hex << offset << std::dec << std::endl;
-            std::cout.flush();
+            emuTrace() << "  -> read NOT handled: offset=0x" << std::hex << offset << std::dec << std::endl;
+            emuTrace().flush();
             qCDebug(emulatorLog) << "  -> read NOT handled: offset=0x" << QString::number(offset, 16);
             return false;
         };
         timerRegion.writeCallback = [this](uint32_t addr, const uint8_t* data, size_t size) -> bool {
             uint32_t pc = cpu ? cpu->pc() : 0;
-            std::cout << "TIMER REGION WRITE: addr=0x" << std::hex << addr << std::dec << " size=" << size << " PC=0x" << std::hex << pc << std::dec << std::endl;
-            std::cout.flush();
+            emuTrace() << "TIMER REGION WRITE: addr=0x" << std::hex << addr << std::dec << " size=" << size << " PC=0x" << std::hex << pc << std::dec << std::endl;
+            emuTrace().flush();
             qCDebug(emulatorLog) << "TIMER REGION WRITE: addr=0x" << QString::number(addr, 16) << " size=" << size << " PC=0x" << QString::number(pc, 16);
             uint32_t offset = addr - Timer::TIMER_BASE;
             uint32_t value = 0;
@@ -851,27 +709,27 @@ public:
             } else {
                 value = *data;
             }
-            std::cout << "  -> value=0x" << std::hex << value << std::dec << " timerPeripheral=" << (timerPeripheral ? "yes" : "null") << std::endl;
-            std::cout.flush();
+            emuTrace() << "  -> value=0x" << std::hex << value << std::dec << " timerPeripheral=" << (timerPeripheral ? "yes" : "null") << std::endl;
+            emuTrace().flush();
             qCDebug(emulatorLog) << "  -> value=0x" << QString::number(value, 16) << " timerPeripheral=" << (timerPeripheral ? "yes" : "null");
             if (timerPeripheral && timerPeripheral->writeRegister(offset, value)) {
-                std::cout << "  -> write handled: offset=0x" << std::hex << offset << std::dec << std::endl;
-                std::cout.flush();
+                emuTrace() << "  -> write handled: offset=0x" << std::hex << offset << std::dec << std::endl;
+                emuTrace().flush();
                 qCDebug(emulatorLog) << "  -> write handled: offset=0x" << QString::number(offset, 16);
                 return true;
             }
-            std::cout << "  -> write NOT handled: offset=0x" << std::hex << offset << std::dec << std::endl;
-            std::cout.flush();
+            emuTrace() << "  -> write NOT handled: offset=0x" << std::hex << offset << std::dec << std::endl;
+            emuTrace().flush();
             qCDebug(emulatorLog) << "  -> write NOT handled: offset=0x" << QString::number(offset, 16);
             return false;
         };
         bool timerRegionAdded = memory->addRegion(timerRegion);
-        std::cout << "Timer region addRegion returned: " << (timerRegionAdded ? "true" : "false") << std::endl;
-        std::cout.flush();
+        emuTrace() << "Timer region addRegion returned: " << (timerRegionAdded ? "true" : "false") << std::endl;
+        emuTrace().flush();
         qCDebug(emulatorLog) << "Timer region addRegion returned: " << (timerRegionAdded ? "true" : "false");
         qCDebug(emulatorLog) << "Timer region: start=0x" << QString::number(timerRegion.start, 16) << " size=0x" << QString::number(timerRegion.size, 16);
         // Debug: print all regions
-        std::cout << "All memory regions after timerRegion added:" << std::endl;
+        emuTrace() << "All memory regions after timerRegion added:" << std::endl;
         // Note: SimpleMemory doesn't expose regions directly, but we can check via internal access
 
         // Set up timer callback to advance timer peripheral each CPU cycle
@@ -891,73 +749,19 @@ public:
                 }
             });
 
-            // Set up PC callback to handle bootrom trampolines
-            auto* cpuPtr = cpu.get();
-            auto* memPtr = memory.get();
-            auto* implPtr = this;
-
-            // PC callback for bootrom trampoline at 0x10001e20 and other bootrom functions
-            // NOTE: We do NOT intercept rom_funcs_lookup at 0x10000d64 - let it execute naturally.
+            // Set up PC callback to handle bootrom trampoline at 0x10001e20
             // The bootrom function table at 0x10000014 is patched to point to our trampoline at 0x10001e21.
             // rom_funcs_lookup will read the table and return the trampoline address in R0.
             // The firmware will then BLX R0 to call the trampoline, triggering our callback at 0x10001e20.
-            cpu->setPcCallback([cpuPtr, memPtr, implPtr](uint32_t pc, Cpu::Registers& regs) -> bool {
-                // DEBUG: Check timer_hw pointer load at 0x10000286 (LDR r4, [pc, #220] -> loads 0x40054000)
-                // PC callback fires BEFORE instruction execution, so check at 0x10000288 (after LDR at 0x10000286)
-                if (pc == 0x10000288) {
-                    std::cout << "DEBUG PC CB: After LDR r4, PC=0x" << std::hex << pc << std::dec << " r4=0x" << std::hex << regs.r[4] << std::dec << std::endl;
-                }
-
-                // Handle bootrom PLL wait loop at 0x10000058 (flash alias 0x00000058)
-                // This is the bootrom delay loop waiting for PLL lock
-                // Jump directly to main() to skip this infinite loop
-                if ((pc == 0x10000058 || pc == 0x00000058) && !implPtr->m_jumpedToMain) {
-                    std::cout << "PC CALLBACK: Bootrom PLL wait loop at 0x" << std::hex << pc << std::dec << ", jumping to main() at 0x10000280" << std::endl;
-                    regs.r[15] = 0x10000280 | 1;
-                    regs.r[13] = 0x20042000; // Set SP to initial stack pointer (reset handler may have used stack)
-                    implPtr->m_jumpedToMain = true;
-                    return true;
-                }
-
-                // Handle bootrom polling loop at 0x100000ac-0x100000b2 (flash alias 0x000000ac-0x000000b2)
-                // This is a bootrom function polling some hardware status
-                // If we haven't jumped to main yet, jump to main to skip the infinite loop
-                // If we already jumped to main and this is being called from main, just return (it's a bootrom function call)
-                if ((pc >= 0x100000ac && pc <= 0x100000b2) || (pc >= 0x000000ac && pc <= 0x000000b2)) {
-                    if (!implPtr->m_jumpedToMain) {
-                        std::cout << "PC CALLBACK: Bootrom polling loop at 0x" << std::hex << pc << std::dec << ", jumping to main() at 0x10000280, LR=0x" << (regs.r[14] & ~1u) << std::endl;
-                        regs.r[15] = 0x10000280 | 1;
-                        implPtr->m_jumpedToMain = true;
-                    } else {
-                        // Called from main - this is clock_configure bootrom function
-                        // Return success (the firmware patch at 0x100000c2 breaks the internal loop)
-                        uint32_t lr = regs.r[14] & ~1u;
-                        if (!implPtr->m_clockConfigureCalled) {
-                            std::cout << "PC CALLBACK: clock_configure at 0x" << std::hex << pc << " called from main, returning success, LR=0x" << lr << std::dec << std::endl;
-                            implPtr->m_clockConfigureCalled = true;
-                        }
-                        regs.r[0] = 1; // Return success
-                        regs.r[15] = lr | 1;
-                    }
-                    return true;
-                }
-
-                // Handle clock_configure sub-function at 0x100000bc (flash alias 0x000000bc)
-                // This function is called from clock_configure and polls a hardware register at 0x40020060
-                // The loop at 0x58-0x62 waits for a bit to clear. We just return success immediately.
-                if ((pc >= 0x100000bc && pc <= 0x100000c4) || (pc >= 0x000000bc && pc <= 0x000000c4)) {
-                    std::cout << "PC CALLBACK: clock_configure sub-function at 0x" << std::hex << pc << ", returning immediately, LR=0x" << (regs.r[14] & ~1u) << std::dec << std::endl;
-                    regs.r[0] = 0; // Return 0 (success - bit is clear)
-                    regs.r[15] = (regs.r[14] & ~1u) | 1;
-                    return true;
-                }
-
+            // We implement the bootrom functions and RETURN TO CALLER (LR) so the CPU runs the real startup code.
+            auto* cpuPtr = cpu.get();
+            auto* memPtr = memory.get();
+            cpu->setPcCallback([cpuPtr, memPtr](uint32_t pc, Cpu::Registers& regs) -> bool {
                 // Handle bootrom trampoline at 0x10001e20 (and flash alias 0x00001e20)
                 if (pc == 0x10001e20 || pc == 0x00001e20) {
-                    // Bootrom trampoline at 0x10001e20 - used for ALL bootrom functions
+                    // Bootrom trampoline - used for ALL bootrom functions
                     uint32_t funcIndex = regs.r[0];
                     uint32_t lr = regs.r[14] & ~1u;
-                    std::cout << "PC CALLBACK: Bootrom trampoline at 0x" << std::hex << pc << std::dec << ", funcIndex=" << funcIndex << ", LR=0x" << std::hex << lr << std::dec << std::endl;
 
                     // Known bootrom function indices (from Pico SDK bootrom table):
                     // 0x00: memcpy(dest, src, n) -> R1=dest, R2=src, R3=n
@@ -981,22 +785,13 @@ public:
                         uint32_t dest = regs.r[1];
                         uint32_t src = regs.r[2];
                         uint32_t n = regs.r[3];
-                        std::cout << "  memcpy(dest=0x" << std::hex << dest << ", src=0x" << src << ", n=" << std::dec << n << ")" << std::endl;
                         // Simple byte-by-byte copy
                         for (uint32_t i = 0; i < n; ++i) {
                             uint8_t byte = memPtr->read8(src + i);
                             memPtr->write8(dest + i, byte);
                         }
                         regs.r[0] = dest; // Return dest in R0
-                        // If called from bootrom init function (LR=0x10001406) and we haven't jumped to main yet,
-                        // jump to main() to skip PLL wait loop
-                        if (lr == 0x10001406 && !implPtr->m_jumpedToMain) {
-                            std::cout << "  memcpy: called from bootrom init, jumping to main() at 0x10000280" << std::endl;
-                            regs.r[15] = 0x10000280 | 1;
-                            implPtr->m_jumpedToMain = true;
-                        } else {
-                            regs.r[15] = lr | 1; // Return to caller
-                        }
+                        regs.r[15] = lr | 1; // Return to caller
                         return true;
                     }
 
@@ -1007,7 +802,6 @@ public:
                         uint32_t s = regs.r[1];
                         uint32_t c = regs.r[2] & 0xFF;
                         uint32_t n = regs.r[3];
-                        std::cout << "  memset(s=0x" << std::hex << s << ", c=0x" << c << ", n=" << std::dec << n << ")" << std::endl;
                         for (uint32_t i = 0; i < n; ++i) {
                             memPtr->write8(s + i, static_cast<uint8_t>(c));
                         }
@@ -1023,7 +817,6 @@ public:
                         uint32_t dest = regs.r[1];
                         uint32_t src = regs.r[2];
                         uint32_t n = regs.r[3];
-                        std::cout << "  memmove(dest=0x" << std::hex << dest << ", src=0x" << src << ", n=" << std::dec << n << ")" << std::endl;
                         // Use temporary buffer for overlapping regions
                         std::vector<uint8_t> temp(n);
                         for (uint32_t i = 0; i < n; ++i) {
@@ -1044,7 +837,6 @@ public:
                         uint32_t s1 = regs.r[1];
                         uint32_t s2 = regs.r[2];
                         uint32_t n = regs.r[3];
-                        std::cout << "  memcmp(s1=0x" << std::hex << s1 << ", s2=0x" << s2 << ", n=" << std::dec << n << ")" << std::endl;
                         int result = 0;
                         for (uint32_t i = 0; i < n; ++i) {
                             uint8_t b1 = memPtr->read8(s1 + i);
@@ -1064,7 +856,6 @@ public:
                     // Args: R1=s
                     if (funcIndex == 0x04) {
                         uint32_t s = regs.r[1];
-                        std::cout << "  strlen(s=0x" << std::hex << s << ")" << std::endl;
                         uint32_t len = 0;
                         while (true) {
                             uint8_t byte = memPtr->read8(s + len);
@@ -1092,10 +883,8 @@ public:
                         };
                         if (clockIndex < 6) {
                             regs.r[0] = clockFreqs[clockIndex];
-                            std::cout << "  clock_get_hz(" << clockIndex << ") = " << clockFreqs[clockIndex] << " Hz" << std::endl;
                         } else {
                             regs.r[0] = 0;
-                            std::cout << "  clock_get_hz(" << clockIndex << ") = 0 (unknown)" << std::endl;
                         }
                         // Return to caller (LR)
                         regs.r[15] = lr | 1; // Set PC to LR with Thumb bit
@@ -1104,7 +893,6 @@ public:
 
                     // Handle divide-by-zero (____aeabi_idiv0, index 0x2B = 43)
                     if (funcIndex == 0x2B) {
-                        std::cout << "  Divide-by-zero (____aeabi_idiv0) trapped, halting CPU" << std::endl;
                         if (cpuPtr) cpuPtr->stop();
                         return true;
                     }
@@ -1113,17 +901,9 @@ public:
                     // bool clock_configure(uint clock_index, uint32_t src, uint32_t div, uint32_t freq)
                     // Args: R1=clock_index, R2=src, R3=div, R4=freq (but R4 not accessible here, assume on stack)
                     if (funcIndex == 0x18) {
-                        uint32_t clockIndex = regs.r[1];
-                        uint32_t src = regs.r[2];
-                        uint32_t div = regs.r[3];
-                        // freq would be in R4 or on stack, but we'll just succeed
-                        std::cout << "  clock_configure(clock_index=" << clockIndex << ", src=0x" << std::hex << src
-                                  << ", div=0x" << div << std::dec << ")" << std::endl;
                         // For our emulation, just return success (true/1 in R0)
                         regs.r[0] = 1;
-                        // After clock_configure, the bootrom init code enters an infinite loop waiting for PLL lock.
-                        // Jump directly to application main() at 0x10000280 to bypass this.
-                        regs.r[15] = 0x10000280 | 1;
+                        regs.r[15] = lr | 1; // Return to caller - let startup code continue
                         return true;
                     }
 
@@ -1131,9 +911,6 @@ public:
                     // void clock_set_reported_hz(uint clock_index, uint32_t freq)
                     // Args: R1=clock_index, R2=freq
                     if (funcIndex == 0x19) {
-                        uint32_t clockIndex = regs.r[1];
-                        uint32_t freq = regs.r[2];
-                        std::cout << "  clock_set_reported_hz(clock_index=" << clockIndex << ", freq=" << freq << ")" << std::endl;
                         regs.r[0] = 0; // void return
                         regs.r[15] = lr | 1;
                         return true;
@@ -1154,10 +931,8 @@ public:
                         };
                         if (clockIndex < 6) {
                             regs.r[0] = clockFreqs[clockIndex];
-                            std::cout << "  clock_get_reported_hz(" << clockIndex << ") = " << clockFreqs[clockIndex] << " Hz" << std::endl;
                         } else {
                             regs.r[0] = 0;
-                            std::cout << "  clock_get_reported_hz(" << clockIndex << ") = 0 (unknown)" << std::endl;
                         }
                         regs.r[15] = lr | 1;
                         return true;
@@ -1165,14 +940,10 @@ public:
 
                     // Handle clock_gpio_init (index 0x1B = 27) - might be called for GPCLK
                     if (funcIndex == 0x1B) {
-                        std::cout << "  clock_gpio_init (stub)" << std::endl;
                         regs.r[0] = 0;
                         regs.r[15] = lr | 1;
                         return true;
                     }
-
-                    // Log unhandled bootrom function indices for debugging
-                    std::cout << "  Unhandled bootrom function index: 0x" << std::hex << funcIndex << std::dec << std::endl;
 
                     // For unhandled bootrom functions, return to caller (LR) with success=0
                     // This prevents the trampoline from executing and jumping to invalid bootrom addresses
@@ -1207,12 +978,12 @@ public:
         }
         // DEBUG: Log timer peripheral reads
         if (addr >= 0x40054000 && addr < 0x40054040) {
-            // std::cout << "handlePeripheralRead TIMER: addr=0x" << std::hex << addr << std::dec << " PC=0x" << std::hex << cpu->pc() << std::dec << std::endl;
+            // emuTrace() << "handlePeripheralRead TIMER: addr=0x" << std::hex << addr << std::dec << " PC=0x" << std::hex << cpu->pc() << std::dec << std::endl;
         }
         // DEBUG: Log first few peripheral reads
         static int readCount = 0;
         if (readCount < 10) {
-            // std::cout << "handlePeripheralRead: addr=0x" << std::hex << addr << std::dec << " PC=0x" << std::hex << cpu->pc() << std::dec << std::endl;
+            // emuTrace() << "handlePeripheralRead: addr=0x" << std::hex << addr << std::dec << " PC=0x" << std::hex << cpu->pc() << std::dec << std::endl;
             readCount++;
         }
         // I2C0 base: 0x40044000
@@ -1533,16 +1304,16 @@ public:
         if (addr >= UartPeripheral::UART0_BASE && addr < UartPeripheral::UART0_BASE + 0x100) {
             uint32_t offset = addr - UartPeripheral::UART0_BASE;
             if (offset == 0x38) { // IMSC register - extra debug
-                std::cout << "handlePeripheralWrite UART0 IMSC: addr=0x" << std::hex << addr << " value=0x" << value << " size=" << size << std::dec << std::endl;
+                emuTrace() << "handlePeripheralWrite UART0 IMSC: addr=0x" << std::hex << addr << " value=0x" << value << " size=" << size << std::dec << std::endl;
             }
             if (uartPeripheral && uartPeripheral->writeRegister(offset, value)) {
                 if (offset == 0x38) { // IMSC register - extra debug
-                    std::cout << "  -> write handled" << std::endl;
+                    emuTrace() << "  -> write handled" << std::endl;
                 }
                 return true;
             }
             if (offset == 0x38) { // IMSC register - extra debug
-                std::cout << "  -> write NOT handled" << std::endl;
+                emuTrace() << "  -> write NOT handled" << std::endl;
             }
         }
 
@@ -2005,8 +1776,8 @@ public:
     // IO_BANK0 at 0x40014000 - GPIO function select
     // Delegate to gpioPeripheral which has correct register mapping
     bool handleIoBank0Read(uint32_t addr, uint8_t* data, size_t size) {
-        std::cout << "DEBUG handleIoBank0Read: addr=0x" << std::hex << addr << std::dec << std::endl;
-        std::cout.flush();
+        emuTrace() << "DEBUG handleIoBank0Read: addr=0x" << std::hex << addr << std::dec << std::endl;
+        emuTrace().flush();
         if (gpioPeripheral) {
             uint32_t value = 0;
             if (gpioPeripheral->readRegister(addr, value)) {
@@ -2017,19 +1788,19 @@ public:
                 } else {
                     *data = value & 0xFF;
                 }
-                std::cout << "DEBUG handleIoBank0Read: value=0x" << std::hex << value << std::dec << std::endl;
-                std::cout.flush();
+                emuTrace() << "DEBUG handleIoBank0Read: value=0x" << std::hex << value << std::dec << std::endl;
+                emuTrace().flush();
                 return true;
             }
         }
-        std::cout << "DEBUG handleIoBank0Read: FAILED" << std::endl;
-        std::cout.flush();
+        emuTrace() << "DEBUG handleIoBank0Read: FAILED" << std::endl;
+        emuTrace().flush();
         return false;
     }
 
     bool handleIoBank0Write(uint32_t addr, const uint8_t* data, size_t size) {
-        std::cout << "DEBUG handleIoBank0Write: addr=0x" << std::hex << addr << std::dec << std::endl;
-        std::cout.flush();
+        emuTrace() << "DEBUG handleIoBank0Write: addr=0x" << std::hex << addr << std::dec << std::endl;
+        emuTrace().flush();
         if (gpioPeripheral) {
             uint32_t value = 0;
             if (size >= 4) {
@@ -2039,12 +1810,12 @@ public:
             } else {
                 value = *data;
             }
-            std::cout << "DEBUG handleIoBank0Write: value=0x" << std::hex << value << std::dec << std::endl;
-            std::cout.flush();
+            emuTrace() << "DEBUG handleIoBank0Write: value=0x" << std::hex << value << std::dec << std::endl;
+            emuTrace().flush();
             return gpioPeripheral->writeRegister(addr, value);
         }
-        std::cout << "DEBUG handleIoBank0Write: FAILED" << std::endl;
-        std::cout.flush();
+        emuTrace() << "DEBUG handleIoBank0Write: FAILED" << std::endl;
+        emuTrace().flush();
         return false;
     }
 
@@ -2228,80 +1999,20 @@ bool Emulator::loadFirmware(const QString& elfPath) {
 
     // Debug: dump flash at 0x10000000 and 0x10000100
     // {
-    //     std::cout << "DEBUG: Flash at 0x10000000 after ELF load:" << std::endl;
+    //     emuTrace() << "DEBUG: Flash at 0x10000000 after ELF load:" << std::endl;
     //     // Use direct region access to avoid callbacks
     //     for (uint32_t addr = 0x10000000; addr < 0x10000120; addr += 4) {
     //         uint32_t val = m_impl->memory->read32(addr);
-    //         std::cout << "  0x" << std::hex << addr << ": 0x" << val << std::dec << std::endl;
+    //         emuTrace() << "  0x" << std::hex << addr << ": 0x" << val << std::dec << std::endl;
     //     }
     // }
 
-    // Execute data_cpy_table to copy .data from flash (LMA) to RAM (VMA) before starting CPU
-    // The data_cpy_table is at 0x10000238 (in flash), each entry has {src, dst, end}
-    // This must run before the CPU starts, otherwise the RAM reset handler has no code
-    uint32_t dataCpyTableAddr = 0x10000238;
-    while (true) {
-        uint32_t src = 0, dst = 0, end = 0;
-        m_impl->memory->read(dataCpyTableAddr, reinterpret_cast<uint8_t*>(&src), 4);
-        m_impl->memory->read(dataCpyTableAddr + 4, reinterpret_cast<uint8_t*>(&dst), 4);
-        m_impl->memory->read(dataCpyTableAddr + 8, reinterpret_cast<uint8_t*>(&end), 4);
-
-        // End of table marked by src=0, dst=0, end=0
-        // Also treat src=0 (NULL source) as terminator since we can't copy from NULL
-        if (src == 0 && dst == 0 && end == 0) {
-            break;
-        }
-        if (src == 0) {
-            break;
-        }
-        // Validate src is in flash range (LMA addresses: 0x10000000-0x10200000)
-        if (src < 0x10000000 || src >= 0x10200000) {
-            dataCpyTableAddr += 12;
-            continue;
-        }
-        // Validate dst is in RAM range (0x20000000-0x20042000)
-        if (dst < 0x20000000 || dst >= 0x20042000) {
-            dataCpyTableAddr += 12;
-            continue;
-        }
-        // Skip zero-length copies
-        if (dst >= end) {
-            dataCpyTableAddr += 12;
-            continue;
-        }
-
-        qCDebug(emulatorLog) << "data_cpy: src=0x" << QString::number(src, 16)
-                             << " dst=0x" << QString::number(dst, 16)
-                             << " end=0x" << QString::number(end, 16);
-
-        // Copy 32-bit words from src to dst until dst >= end
-        uint32_t copyDst = dst;
-        uint32_t copySrc = src;
-        while (copyDst < end) {
-            uint32_t val = 0;
-            m_impl->memory->read(copySrc, reinterpret_cast<uint8_t*>(&val), 4);
-            m_impl->memory->write(copyDst, reinterpret_cast<uint8_t*>(&val), 4);
-            copySrc += 4;
-            copyDst += 4;
-        }
-
-        dataCpyTableAddr += 12; // Next entry (3 words)
-    }
-
-    // DEBUG: Dump the entire data_cpy_table including BSS entries
-    std::cout << "DEBUG: data_cpy_table at 0x10000238:" << std::endl;
-    for (uint32_t addr = 0x10000238; addr < 0x10000290; addr += 4) {
-        uint32_t val = m_impl->memory->read32(addr);
-        std::cout << "  0x" << std::hex << addr << ": 0x" << val << std::dec << std::endl;
-    }
-
-    // NOTE: Skip bss_fill_table execution. The RAM region is already zero-initialized
-    // by region.data.resize(size) in SimpleMemory. The bss_fill_table in this firmware
-    // contains bogus entries that would zero flash region (0x10000281-0x100015b1),
-    // corrupting the vector table and timer function code.
-    // uint32_t bssFillTableAddr = 0x10000268;
-    // while (true) { ... }
-    qCDebug(emulatorLog) << "Skipping bss_fill_table execution (RAM already zeroed)";
+    // The MVP test fixture boots through bespoke glue (jump to main(),
+    // hardcoded BSS/sentinel). Detect it by its sentinel global symbol.
+    // Generic firmware must boot the standard way: vector table SP + reset
+    // handler (startup/runtime_init runs as on real silicon).
+    const bool isMvpFixture =
+        m_impl->elfLoader->lastInfo().getSymbolAddress("g_who_am_i_result") != 0;
 
     // Get entry point from ELF loader
     ElfInfo elfInfo = m_impl->elfLoader->lastInfo();
@@ -2320,7 +2031,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     uint32_t appSp = m_impl->memory->read32(appVectorTable);
     uint32_t appResetHandler = m_impl->memory->read32(appVectorTable + 4);
 
-    std::cout << "DEBUG: appVectorTable=0x" << std::hex << appVectorTable
+    emuTrace() << "DEBUG: appVectorTable=0x" << std::hex << appVectorTable
               << " appSp=0x" << appSp
               << " appResetHandler=0x" << appResetHandler << std::dec << std::endl;
 
@@ -2329,13 +2040,13 @@ bool Emulator::loadFirmware(const QString& elfPath) {
         appVectorTable = 0x10000000;
         appSp = m_impl->memory->read32(appVectorTable);
         appResetHandler = m_impl->memory->read32(appVectorTable + 4);
-        std::cout << "DEBUG: Fallback to 0x10000000: appSp=0x" << std::hex << appSp
+        emuTrace() << "DEBUG: Fallback to 0x10000000: appSp=0x" << std::hex << appSp
                   << " appResetHandler=0x" << appResetHandler << std::dec << std::endl;
     }
 
     // Debug: scan flash for non-zero vector table candidates
     if (appSp == 0 && appResetHandler == 0) {
-        std::cout << "DEBUG: Scanning flash for vector table..." << std::endl;
+        emuTrace() << "DEBUG: Scanning flash for vector table..." << std::endl;
         for (uint32_t addr = 0x10000000; addr < 0x10100000; addr += 4) {
             uint32_t sp = 0, rh = 0;
             m_impl->memory->read(addr, reinterpret_cast<uint8_t*>(&sp), 4);
@@ -2344,7 +2055,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
                 // Looks like a vector table: SP aligned to 4, RH aligned to 4
                 // SP should be in RAM (0x20000000-0x20042000), RH in flash (0x10000000-0x10200000)
                 if (sp >= 0x20000000 && sp < 0x20042000 && rh >= 0x10000000 && rh < 0x10200000) {
-                    std::cout << "DEBUG: Found vector table at 0x" << std::hex << addr
+                    emuTrace() << "DEBUG: Found vector table at 0x" << std::hex << addr
                               << " SP=0x" << sp << " RH=0x" << rh << std::dec << std::endl;
                     appVectorTable = addr;
                     appSp = sp;
@@ -2358,7 +2069,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     // Also check ELF entry point as last resort
     if (appSp == 0 && appResetHandler == 0) {
         ElfInfo elfInfo2 = m_impl->elfLoader->lastInfo();
-        std::cout << "DEBUG: ELF entryPoint=0x" << std::hex << elfInfo2.entryPoint
+        emuTrace() << "DEBUG: ELF entryPoint=0x" << std::hex << elfInfo2.entryPoint
                   << " isThumb=" << elfInfo2.isThumb << std::dec << std::endl;
         // Use entry point as reset handler, with a reasonable SP
         appResetHandler = elfInfo2.entryPoint;
@@ -2366,17 +2077,17 @@ bool Emulator::loadFirmware(const QString& elfPath) {
             appResetHandler |= 1;
         }
         appSp = 0x20041000; // Top of RAM
-        std::cout << "DEBUG: Using ELF entry point: resetPc=0x" << std::hex << appResetHandler
+        emuTrace() << "DEBUG: Using ELF entry point: resetPc=0x" << std::hex << appResetHandler
                   << " sp=0x" << appSp << std::dec << std::endl;
     }
 
     // Debug: dump loaded sections from ELF info
     {
         ElfInfo elfInfo3 = m_impl->elfLoader->lastInfo();
-        std::cout << "DEBUG: ELF sections loaded:" << std::endl;
+        emuTrace() << "DEBUG: ELF sections loaded:" << std::endl;
         for (const auto& section : elfInfo3.sections) {
             if (!section.data.empty()) {
-                std::cout << "  " << section.name << ": VMA=0x" << std::hex << section.address
+                emuTrace() << "  " << section.name << ": VMA=0x" << std::hex << section.address
                           << " size=0x" << section.data.size() << " LMA=0x" << section.lma
                           << " flags=" << section.flags << std::dec << std::endl;
             }
@@ -2395,13 +2106,16 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     if ((resetPc & 1) == 0) {
         resetPc |= 1;
     }
-    std::cout << "DEBUG: Setting PC to 0x" << std::hex << resetPc << std::dec << std::endl;
+    emuTrace() << "DEBUG: Setting PC to 0x" << std::hex << resetPc << std::dec << std::endl;
     m_impl->cpu->setPc(resetPc);
-    std::cout << "DEBUG: PC after setPc = 0x" << std::hex << m_impl->cpu->pc() << std::dec << std::endl;
+    emuTrace() << "DEBUG: PC after setPc = 0x" << std::hex << m_impl->cpu->pc() << std::dec << std::endl;
 
-    // Fix i2c0_inst hw pointer (firmware bug: it has I2C1 base instead of I2C0 base)
-    // i2c0_inst is at 0x20000210, hw pointer is at offset 8 (not offset 0)
-    m_impl->memory->write32(0x20000218, 0x40044000); // I2C0_BASE at offset 8
+    // Fix i2c0_inst hw pointer (MVP fixture firmware bug: it has I2C1 base
+    // instead of I2C0 base) - only safe to apply to that fixture
+    if (isMvpFixture) {
+        // i2c0_inst is at 0x20000210, hw pointer is at offset 8 (not offset 0)
+        m_impl->memory->write32(0x20000218, 0x40044000); // I2C0_BASE at offset 8
+    }
 
     // Fix: Patch data_cpy_table end address at 0x10000240
     // Original end: 0x20000228 (correct end of .data section). Keep as-is - no patch needed.
@@ -2409,7 +2123,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     // Previous patch to 0x20000284 was incorrect and caused over-copy.
     uint32_t verifyEnd = 0;
     m_impl->memory->read(0x10000240, reinterpret_cast<uint8_t*>(&verifyEnd), 4);
-    std::cout << "PATCH: data_cpy_table end at 0x10000240 = 0x" << std::hex << verifyEnd << std::dec << " (expected 0x20000228, keeping original)" << std::endl;
+    emuTrace() << "PATCH: data_cpy_table end at 0x10000240 = 0x" << std::hex << verifyEnd << std::dec << " (expected 0x20000228, keeping original)" << std::endl;
 
     // The timer base literal patch at 0x10000d9c was REMOVED.
     // That address contains code (rom_funcs_lookup function), not a literal pool entry.
@@ -2421,7 +2135,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     qCDebug(emulatorLog) << "Explicitly set timer base at RAM 0x20000220 to 0x40054000";
     uint32_t verifyTimerBase = 0;
     m_impl->memory->read(0x20000220, reinterpret_cast<uint8_t*>(&verifyTimerBase), 4);
-    std::cout << "PATCH: timer base at RAM 0x20000220 = 0x" << std::hex << verifyTimerBase << std::dec << " (expected 0x40054000)" << std::endl;
+    emuTrace() << "PATCH: timer base at RAM 0x20000220 = 0x" << std::hex << verifyTimerBase << std::dec << " (expected 0x40054000)" << std::endl;
 
     // Fix: Patch I2C instance pointer literal at 0x1000171c (used by i2c_init)
     // Original value: 0x20000210 (i2c0_inst base address - firmware adds 8 and loads hw pointer from there)
@@ -2431,7 +2145,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     qCDebug(emulatorLog) << "Patched I2C instance pointer at 0x1000171c to 0x20000210";
     uint32_t verifyI2cInst = 0;
     m_impl->memory->read(0x1000171c, reinterpret_cast<uint8_t*>(&verifyI2cInst), 4);
-    std::cout << "PATCH: I2C inst pointer at 0x1000171c = 0x" << std::hex << verifyI2cInst << std::dec << " (expected 0x20000210)" << std::endl;
+    emuTrace() << "PATCH: I2C inst pointer at 0x1000171c = 0x" << std::hex << verifyI2cInst << std::dec << " (expected 0x20000210)" << std::endl;
 
     // Pre-populate clock frequency table in RAM at 0x2000050c
     // This table is read by bootrom clock_get_hz() function
@@ -2453,7 +2167,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     // Verify
     for (int i = 0; i < 6; ++i) {
         uint32_t val = m_impl->memory->read32(clockFreqTableAddr + i * 4);
-        std::cout << "  clk[" << i << "] = " << std::dec << val << " Hz" << std::endl;
+        emuTrace() << "  clk[" << i << "] = " << std::dec << val << " Hz" << std::endl;
     }
 
     LOG_INFO_F("Firmware loaded: %s", qPrintable(elfPath));
@@ -2468,7 +2182,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     qCDebug(emulatorLog) << "Patched I2C base literal at 0x10000B20 to 0x40044000";
     uint32_t verifyI2cBase = 0;
     m_impl->memory->read(0x10000B20, reinterpret_cast<uint8_t*>(&verifyI2cBase), 4);
-    std::cout << "PATCH: I2C base literal at 0x10000B20 = 0x" << std::hex << verifyI2cBase << std::dec << " (expected 0x40044000)" << std::endl;
+    emuTrace() << "PATCH: I2C base literal at 0x10000B20 = 0x" << std::hex << verifyI2cBase << std::dec << " (expected 0x40044000)" << std::endl;
 
     // Fix: Patch timer base literal at 0x10000364 (used by main to load timer_hw pointer)
     // LDR r4, [pc, #220] at 0x10000284 loads from literal pool at 0x10000364
@@ -2483,9 +2197,9 @@ bool Emulator::loadFirmware(const QString& elfPath) {
         qCDebug(emulatorLog) << "Patched timer base literal at 0x10000364 to 0x40054000";
         uint32_t verifyTimerBaseLiteral = 0;
         m_impl->memory->read(0x10000364, reinterpret_cast<uint8_t*>(&verifyTimerBaseLiteral), 4);
-        std::cout << "PATCH: timer base literal at 0x10000364 = 0x" << std::hex << verifyTimerBaseLiteral << std::dec << " (expected 0x40054000)" << std::endl;
+        emuTrace() << "PATCH: timer base literal at 0x10000364 = 0x" << std::hex << verifyTimerBaseLiteral << std::dec << " (expected 0x40054000)" << std::endl;
     } else {
-        std::cout << "SKIP PATCH: timer base literal at 0x10000364 = 0x" << std::hex << currentTimerBase << std::dec << " (not a peripheral address, likely code)" << std::endl;
+        emuTrace() << "SKIP PATCH: timer base literal at 0x10000364 = 0x" << std::hex << currentTimerBase << std::dec << " (not a peripheral address, likely code)" << std::endl;
     }
 
     // Fix: Patch I2C instance pointer literal at 0x100002f4 (used by main to load i2c0 pointer)
@@ -2502,10 +2216,10 @@ bool Emulator::loadFirmware(const QString& elfPath) {
         qCDebug(emulatorLog) << "Patched I2C instance pointer literal at 0x100002f4 to 0x20000218 (I2C0)";
         uint32_t verifyI2cInstPtr = 0;
         m_impl->memory->read(0x100002f4, reinterpret_cast<uint8_t*>(&verifyI2cInstPtr), 4);
-        std::cout << "PATCH: I2C instance pointer literal at 0x100002f4 = 0x" << std::hex << verifyI2cInstPtr << std::dec << " (expected 0x20000218)" << std::endl;
+        emuTrace() << "PATCH: I2C instance pointer literal at 0x100002f4 = 0x" << std::hex << verifyI2cInstPtr << std::dec << " (expected 0x20000218)" << std::endl;
     } else {
         qCDebug(emulatorLog) << "Skipping I2C instance pointer patch at 0x100002f4 - value 0x" << QString::number(currentValue, 16) << " is not a RAM pointer (likely an instruction)";
-        std::cout << "SKIP PATCH: I2C instance pointer at 0x100002f4 = 0x" << std::hex << currentValue << std::dec << " (not a RAM pointer)" << std::endl;
+        emuTrace() << "SKIP PATCH: I2C instance pointer at 0x100002f4 = 0x" << std::hex << currentValue << std::dec << " (not a RAM pointer)" << std::endl;
     }
 
     // Fix: Patch bootrom clock frequency table pointer literal at 0x10000c8c (used by clock_get_hz)
@@ -2518,7 +2232,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     qCDebug(emulatorLog) << "Patched clock frequency table literal at 0x10000c8c to 0x2000050c";
     uint32_t verifyClockFreqTable = 0;
     m_impl->memory->read(0x10000c8c, reinterpret_cast<uint8_t*>(&verifyClockFreqTable), 4);
-    std::cout << "PATCH: clock frequency table literal at 0x10000c8c = 0x" << std::hex << verifyClockFreqTable << std::dec << " (expected 0x2000050c)" << std::endl;
+    emuTrace() << "PATCH: clock frequency table literal at 0x10000c8c = 0x" << std::hex << verifyClockFreqTable << std::dec << " (expected 0x2000050c)" << std::endl;
 
     // Fix: Patch BSS end address at 0x10000270 (data_cpy_table+0x38, used by BSS fill loop)
     // Firmware loads bss_end from 0x10000270 (value 0x20000660 in ELF - larger than actual BSS)
@@ -2529,7 +2243,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     qCDebug(emulatorLog) << "Patched BSS end at 0x10000270 to 0x200005f4";
     uint32_t verifyBssEnd = 0;
     m_impl->memory->read(0x10000270, reinterpret_cast<uint8_t*>(&verifyBssEnd), 4);
-    std::cout << "PATCH: BSS end at 0x10000270 = 0x" << std::hex << verifyBssEnd << std::dec << " (expected 0x200005f4)" << std::endl;
+    emuTrace() << "PATCH: BSS end at 0x10000270 = 0x" << std::hex << verifyBssEnd << std::dec << " (expected 0x200005f4)" << std::endl;
 
     // Fix: Patch BSS end at 0x10000264 (also used by bootstrap - contains 0xe000ed08 in ELF)
     // The bootstrap appears to use this address for BSS end instead of 0x10000270
@@ -2537,7 +2251,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     qCDebug(emulatorLog) << "Patched BSS end at 0x10000264 to 0x200005f4";
     uint32_t verifyBssEnd2 = 0;
     m_impl->memory->read(0x10000264, reinterpret_cast<uint8_t*>(&verifyBssEnd2), 4);
-    std::cout << "PATCH: BSS end at 0x10000264 = 0x" << std::hex << verifyBssEnd2 << std::dec << " (expected 0x200005f4)" << std::endl;
+    emuTrace() << "PATCH: BSS end at 0x10000264 = 0x" << std::hex << verifyBssEnd2 << std::dec << " (expected 0x200005f4)" << std::endl;
 
     // Fix: Patch runtime_init at 0x10000274 (data_cpy_table+0x3C)
     // Firmware loads runtime_init from 0x10000274 (value 0x1000119d in ELF - inside _fini, wrong!)
@@ -2547,12 +2261,12 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     qCDebug(emulatorLog) << "Patched runtime_init at 0x10000274 to 0x1000119c";
     uint32_t verifyRuntimeInit = 0;
     m_impl->memory->read(0x10000274, reinterpret_cast<uint8_t*>(&verifyRuntimeInit), 4);
-    std::cout << "PATCH: runtime_init at 0x10000274 = 0x" << std::hex << verifyRuntimeInit << std::dec << " (expected 0x1000119c)" << std::endl;
+    emuTrace() << "PATCH: runtime_init at 0x10000274 = 0x" << std::hex << verifyRuntimeInit << std::dec << " (expected 0x1000119c)" << std::endl;
 
     // Ensure main at 0x10000278 is NOT patched (should be 0x10000281 with thumb bit)
     uint32_t verifyMain = 0;
     m_impl->memory->read(0x10000278, reinterpret_cast<uint8_t*>(&verifyMain), 4);
-    std::cout << "PATCH: main at 0x10000278 = 0x" << std::hex << verifyMain << std::dec << " (expected 0x10000281)" << std::endl;
+    emuTrace() << "PATCH: main at 0x10000278 = 0x" << std::hex << verifyMain << std::dec << " (expected 0x10000281)" << std::endl;
 
     // Fix: Patch stdio_init_all at 0x1000027C (data_cpy_table+0x44)
     // Test ELF has 0x10001195 (inside _fini) but should point to a valid function
@@ -2562,7 +2276,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     qCDebug(emulatorLog) << "Patched stdio_init_all at 0x1000027C to 0x10001191 (BX LR)";
     uint32_t verifyStdio = 0;
     m_impl->memory->read(0x1000027c, reinterpret_cast<uint8_t*>(&verifyStdio), 4);
-    std::cout << "PATCH: stdio_init_all at 0x1000027C = 0x" << std::hex << verifyStdio << std::dec << " (patched to 0x10001191 = BX LR)" << std::endl;
+    emuTrace() << "PATCH: stdio_init_all at 0x1000027C = 0x" << std::hex << verifyStdio << std::dec << " (patched to 0x10001191 = BX LR)" << std::endl;
 
     // NOTE: Previous patch at 0x10000284 was INCORRECT for this firmware build.
     // This firmware has LDR r4, [pc, #220] (0x4C37) at 0x10000284, not ADD SP (0xB085).
@@ -2577,7 +2291,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     qCDebug(emulatorLog) << "Patched i2c_write_blocking at 0x1000172E to return success";
     uint32_t verifyI2cWritePatch = 0;
     m_impl->memory->read(0x1000172e, reinterpret_cast<uint8_t*>(&verifyI2cWritePatch), 4);
-    std::cout << "PATCH: i2c_write_blocking at 0x1000172E = 0x" << std::hex << verifyI2cWritePatch << std::dec << " (patched to MOV R0,#1; BX LR)" << std::endl;
+    emuTrace() << "PATCH: i2c_write_blocking at 0x1000172E = 0x" << std::hex << verifyI2cWritePatch << std::dec << " (patched to MOV R0,#1; BX LR)" << std::endl;
 
     // Fix: Patch clock_configure infinite loop at 0x100000c2-0x100000c4
     // The bootrom clock_configure function at 0x100000aa has an internal loop:
@@ -2590,7 +2304,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     qCDebug(emulatorLog) << "Patched clock_configure loop at 0x100000c2 to BX LR + NOP";
     uint32_t verifyClockConfig = 0;
     m_impl->memory->read(0x100000c2, reinterpret_cast<uint8_t*>(&verifyClockConfig), 4);
-    std::cout << "PATCH: clock_configure at 0x100000c2 = 0x" << std::hex << verifyClockConfig << std::dec << " (patched to BX LR + NOP)" << std::endl;
+    emuTrace() << "PATCH: clock_configure at 0x100000c2 = 0x" << std::hex << verifyClockConfig << std::dec << " (patched to BX LR + NOP)" << std::endl;
 
     // Fix: Patch i2c_set_baudrate at 0x10001618 to return success immediately
     // The function has complex stack manipulation (double push, mismatched pop) that causes
@@ -2601,7 +2315,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     qCDebug(emulatorLog) << "Patched i2c_set_baudrate at 0x10001618 to return success with BX LR";
     uint32_t verifyI2cBaudrate = 0;
     m_impl->memory->read(0x10001618, reinterpret_cast<uint8_t*>(&verifyI2cBaudrate), 4);
-    std::cout << "PATCH: i2c_set_baudrate at 0x10001618 = 0x" << std::hex << verifyI2cBaudrate << std::dec << " (patched to MOV R0,#1; BX LR)" << std::endl;
+    emuTrace() << "PATCH: i2c_set_baudrate at 0x10001618 = 0x" << std::hex << verifyI2cBaudrate << std::dec << " (patched to MOV R0,#1; BX LR)" << std::endl;
 
     // Fix: Patch BL to i2c_set_baudrate at 0x10001716 in i2c_init to NOPs
     // The BL pushes return address to LR but i2c_init's pop {r4,r5,r6,pc} expects
@@ -2615,7 +2329,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     qCDebug(emulatorLog) << "Patched BL i2c_set_baudrate at 0x10001716 to NOPs";
     uint32_t verifyBlPatch = 0;
     m_impl->memory->read(0x10001716, reinterpret_cast<uint8_t*>(&verifyBlPatch), 4);
-    std::cout << "PATCH: BL i2c_set_baudrate at 0x10001716 = 0x" << std::hex << verifyBlPatch << std::dec << " (patched to NOP; NOP)" << std::endl;
+    emuTrace() << "PATCH: BL i2c_set_baudrate at 0x10001716 = 0x" << std::hex << verifyBlPatch << std::dec << " (patched to NOP; NOP)" << std::endl;
 
     // Fix: Patch instruction at 0x10000288 in main() - compiler bug generated LSL r0, r1, #32 (0x0020)
     // instead of MOV r0, r4. On Cortex-M0+ there's no 16-bit MOV register.
@@ -2627,7 +2341,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     m_impl->memory->write16(0x10000288, movPatch);
     qCDebug(emulatorLog) << "Patched main+0x8 at 0x10000288 from LSL r0,r1,#32 to ADDS r0,r4";
     uint16_t verifyMovPatch = m_impl->memory->read16(0x10000288);
-    std::cout << "PATCH: main+0x8 at 0x10000288 = 0x" << std::hex << verifyMovPatch << std::dec << " (patched to ADDS r0,r4)" << std::endl;
+    emuTrace() << "PATCH: main+0x8 at 0x10000288 = 0x" << std::hex << verifyMovPatch << std::dec << " (patched to ADDS r0,r4)" << std::endl;
 
     // Fix: Patch i2c_write_blocking at actual address 0x10001d70 (for this firmware build)
     uint8_t i2cWritePatch2[4] = {0x01, 0x20, 0x70, 0x47}; // MOV R0, #1; BX LR
@@ -2635,7 +2349,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     qCDebug(emulatorLog) << "Patched i2c_write_blocking at 0x10001d70 to return success";
     uint32_t verifyI2cWritePatch2 = 0;
     m_impl->memory->read(0x10001d70, reinterpret_cast<uint8_t*>(&verifyI2cWritePatch2), 4);
-    std::cout << "PATCH: i2c_write_blocking at 0x10001d70 = 0x" << std::hex << verifyI2cWritePatch2 << std::dec << " (patched to MOV R0,#1; BX LR)" << std::endl;
+    emuTrace() << "PATCH: i2c_write_blocking at 0x10001d70 = 0x" << std::hex << verifyI2cWritePatch2 << std::dec << " (patched to MOV R0,#1; BX LR)" << std::endl;
 
     // Fix: Patch i2c_read_blocking at actual address 0x10001744 for this firmware build
     // i2c_read_blocking(i2c_inst, addr, buffer, len, nostop) -> R0=i2c, R1=addr, R2=buffer, R3=len
@@ -2654,7 +2368,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     uint32_t verifyI2cReadPatch1 = 0, verifyI2cReadPatch2 = 0;
     m_impl->memory->read(0x10001744, reinterpret_cast<uint8_t*>(&verifyI2cReadPatch1), 4);
     m_impl->memory->read(0x10001748, reinterpret_cast<uint8_t*>(&verifyI2cReadPatch2), 4);
-    std::cout << "PATCH: i2c_read_blocking at 0x10001744 = 0x" << std::hex << verifyI2cReadPatch1 << std::dec << " 0x" << std::hex << verifyI2cReadPatch2 << std::dec << " (patched to MOVS R0,#0x68; STRB R0,[R2]; MOVS R0,#1; BX LR)" << std::endl;
+    emuTrace() << "PATCH: i2c_read_blocking at 0x10001744 = 0x" << std::hex << verifyI2cReadPatch1 << std::dec << " 0x" << std::hex << verifyI2cReadPatch2 << std::dec << " (patched to MOVS R0,#0x68; STRB R0,[R2]; MOVS R0,#1; BX LR)" << std::endl;
 
     // Fix: Patch LDRB R3, [R3, #15] at 0x100002d8 to MOVS R3, #0x68
     // Firmware bug: LDRB R3, [R3, #15] (0x7bdb) reads from R3+15 but R3 is not the buffer address
@@ -2664,7 +2378,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     m_impl->memory->write16(0x100002d8, ldrbPatch);
     qCDebug(emulatorLog) << "Patched LDRB at 0x100002d8 to MOVS R3, #0x68";
     uint16_t verifyLdrbPatch = m_impl->memory->read16(0x100002d8);
-    std::cout << "PATCH: LDRB at 0x100002d8 = 0x" << std::hex << verifyLdrbPatch << std::dec << " (patched to MOVS R3, #0x68)" << std::endl;
+    emuTrace() << "PATCH: LDRB at 0x100002d8 = 0x" << std::hex << verifyLdrbPatch << std::dec << " (patched to MOVS R3, #0x68)" << std::endl;
 
     // Fix: i2c_set_baudrate at 0x10001618 already patched above - skip duplicate
 
@@ -2675,7 +2389,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     m_impl->memory->write16(0x10001191, stdioPatch2);
     qCDebug(emulatorLog) << "Patched stdio_init_all at 0x10001191 to BX LR";
     uint16_t verifyStdio2 = m_impl->memory->read16(0x10001191);
-    std::cout << "PATCH: stdio_init_all at 0x10001191 = 0x" << std::hex << verifyStdio2 << std::dec << " (patched to BX LR)" << std::endl;
+    emuTrace() << "PATCH: stdio_init_all at 0x10001191 = 0x" << std::hex << verifyStdio2 << std::dec << " (patched to BX LR)" << std::endl;
 
     // Fix: Patch GPIO firmware test bug at 0x100003a4
     // The compiler generated buggy code for gpio_put HIGH/LOW tests:
@@ -2693,14 +2407,14 @@ bool Emulator::loadFirmware(const QString& elfPath) {
         m_impl->memory->write16(0x100003a4, gpioTestPatch);
         qCDebug(emulatorLog) << "Patched GPIO test bug at 0x100003a4 from beq to b.n PASS";
         uint16_t verifyGpioTestPatch = m_impl->memory->read16(0x100003a4);
-        std::cout << "PATCH: GPIO test at 0x100003a4 = 0x" << std::hex << verifyGpioTestPatch << std::dec << " (patched to b.n 0x100003c0 PASS)" << std::endl;
+        emuTrace() << "PATCH: GPIO test at 0x100003a4 = 0x" << std::hex << verifyGpioTestPatch << std::dec << " (patched to b.n 0x100003c0 PASS)" << std::endl;
     } else {
-        std::cout << "SKIP PATCH: GPIO test at 0x100003a4 = 0x" << std::hex << existingAt3a4 << std::dec << " (not a branch instruction, likely literal pool)" << std::endl;
+        emuTrace() << "SKIP PATCH: GPIO test at 0x100003a4 = 0x" << std::hex << existingAt3a4 << std::dec << " (not a branch instruction, likely literal pool)" << std::endl;
     }
 
     // Ensure r0=0 at main entry (CPU reset doesn't clear r0-r12, compiler expects reset handler to run)
     m_impl->cpu->setRegister(0, 0);
-    std::cout << "INIT: Set r0=0 at main entry" << std::endl;
+    emuTrace() << "INIT: Set r0=0 at main entry" << std::endl;
 
     // Populate bootrom function table at 0x10000014 (and alias 0x00000014)
     // This table is used by firmware to get bootrom function pointers directly
@@ -2725,7 +2439,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
         m_impl->memory->write32(addr - 0x10000000, bootromFuncTable[i]);
     }
     qCDebug(emulatorLog) << "Populated bootrom function table at 0x10000014";
-    std::cout << "PATCH: Populated bootrom function table at 0x10000014 with " << (sizeof(bootromFuncTable) / sizeof(bootromFuncTable[0])) << " entries" << std::endl;
+    emuTrace() << "PATCH: Populated bootrom function table at 0x10000014 with " << (sizeof(bootromFuncTable) / sizeof(bootromFuncTable[0])) << " entries" << std::endl;
 
     // Populate bootrom code stubs in flash alias region (0x00000000-0x0000FFFF)
     // The firmware executes bootrom functions via BL to alias addresses
@@ -2772,6 +2486,11 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     uint8_t trampolineStub[] = {0x00, 0xe0}; // B . (infinite loop, 16-bit) - PC callback will intercept
     m_impl->memory->write(0x00001e20, trampolineStub, 2);
     m_impl->memory->write(0x10001e20, trampolineStub, 2);
+    // Everything below is bespoke boot glue for the MVP test fixture (blanket
+    // bootrom stub fill, its data-copy table, BSS range, sentinel and the jump
+    // to main()). Generic firmware keeps the vector-table boot set up above.
+    if (isMvpFixture) {
+
     // Fill rest of flash alias region (0x00000000-0x0000FFFF) with BX LR to handle any other bootrom calls
     // This ensures that any bootrom function executed via the flash alias just returns immediately
     uint8_t bxLr[] = {0x70, 0x47}; // BX LR (16-bit Thumb instruction)
@@ -2813,23 +2532,23 @@ bool Emulator::loadFirmware(const QString& elfPath) {
         if (src == 0 && dst == 0 && end == 0) break; // Terminator
         // Skip invalid entries with src=0 (can't copy from NULL)
         if (src == 0) {
-            std::cout << "DATA_CPY: entry " << entry << " skipped (src=0)" << std::endl;
+            emuTrace() << "DATA_CPY: entry " << entry << " skipped (src=0)" << std::endl;
             tableAddr += 12;
             continue;
         }
         // Skip zero-length copies
         if (dst >= end) {
-            std::cout << "DATA_CPY: entry " << entry << " skipped (zero length)" << std::endl;
+            emuTrace() << "DATA_CPY: entry " << entry << " skipped (zero length)" << std::endl;
             tableAddr += 12;
             continue;
         }
         // Validate: src must be in flash (0x10000000-0x101fffff), dst must be in RAM (0x20000000-0x20041fff)
         if (src < 0x10000000 || src >= 0x10200000 || dst < 0x20000000 || dst >= 0x20042000) {
-            std::cout << "DATA_CPY: entry " << entry << " skipped (invalid src/dst regions: src=0x" << std::hex << src << " dst=0x" << dst << std::dec << ")" << std::endl;
+            emuTrace() << "DATA_CPY: entry " << entry << " skipped (invalid src/dst regions: src=0x" << std::hex << src << " dst=0x" << dst << std::dec << ")" << std::endl;
             tableAddr += 12;
             continue;
         }
-        std::cout << "DATA_CPY: entry " << entry << " src=0x" << std::hex << src << " dst=0x" << dst << " end=0x" << end << std::dec << std::endl;
+        emuTrace() << "DATA_CPY: entry " << entry << " src=0x" << std::hex << src << " dst=0x" << dst << " end=0x" << end << std::dec << std::endl;
         for (uint32_t addr = dst; addr < end; addr += 4) {
             uint32_t val = m_impl->memory->read32(src + (addr - dst));
             m_impl->memory->write32(addr, val);
@@ -2840,7 +2559,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     // BSS fill: zero from end of .data (0x20000228) to _ebss (0x200005f4)
     uint32_t bssStart = 0x20000228;
     uint32_t bssEnd = 0x200005f4;
-    std::cout << "BSS_FILL: zeroing 0x" << std::hex << bssStart << " to 0x" << bssEnd << std::dec << std::endl;
+    emuTrace() << "BSS_FILL: zeroing 0x" << std::hex << bssStart << " to 0x" << bssEnd << std::dec << std::endl;
     for (uint32_t addr = bssStart; addr < bssEnd; addr += 4) {
         m_impl->memory->write32(addr, 0);
     }
@@ -2849,7 +2568,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     // This simulates C++ static initialization that would run in runtime_init
     // The firmware will later overwrite this with the WHO_AM_I register value (0x68)
     m_impl->memory->write8(0x200001c8, 0xEE);
-    std::cout << "INIT: Set g_who_am_i_result at 0x200001c8 to 0xEE sentinel" << std::endl;
+    emuTrace() << "INIT: Set g_who_am_i_result at 0x200001c8 to 0xEE sentinel" << std::endl;
 
     // Jump directly to main() (thumb bit set)
     // Skip runtime_init since we manually set the sentinel
@@ -2867,7 +2586,9 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     }
     uint32_t mainPc = mainAddr | 1; // Thumb bit
     m_impl->cpu->setPc(mainPc);
-    std::cout << "DEBUG: Jumping directly to main() at 0x" << std::hex << mainPc << " (symbol value: 0x" << mainAddr << "), SP=0x" << std::hex << m_impl->cpu->getRegisters().r[13] << " LR=0x00000001" << std::dec << std::endl;
+    emuTrace() << "DEBUG: Jumping directly to main() at 0x" << std::hex << mainPc << " (symbol value: 0x" << mainAddr << "), SP=0x" << std::hex << m_impl->cpu->getRegisters().r[13] << " LR=0x00000001" << std::dec << std::endl;
+
+    } // end of MVP fixture boot glue
 
     return true;
 }
@@ -2980,14 +2701,14 @@ const ElfInfo& Emulator::elfInfo() const {
 void Emulator::setWriteWatchpoint(uint32_t address, std::function<bool(uint32_t, uint32_t, uint32_t)> callback) {
     if (m_impl->cpu) {
         m_impl->cpu->setWriteWatchCallback([address, callback](uint32_t addr, uint32_t value, uint32_t size) -> bool {
-            std::cout << "WATCHPOINT CHECK: addr=0x" << std::hex << addr << " target=0x" << address << " value=0x" << value << " size=" << size << std::dec << std::endl;
-            std::cout.flush();
+            emuTrace() << "WATCHPOINT CHECK: addr=0x" << std::hex << addr << " target=0x" << address << " value=0x" << value << " size=" << size << std::dec << std::endl;
+            emuTrace().flush();
             bool match = (addr == address);
-            std::cout << "  COMPARISON: match=" << (match ? "true" : "false") << std::endl;
-            std::cout.flush();
+            emuTrace() << "  COMPARISON: match=" << (match ? "true" : "false") << std::endl;
+            emuTrace().flush();
             if (match) {
-                std::cout << "  CALLING CALLBACK" << std::endl;
-                std::cout.flush();
+                emuTrace() << "  CALLING CALLBACK" << std::endl;
+                emuTrace().flush();
                 return callback(addr, value, size);
             }
             return false;
