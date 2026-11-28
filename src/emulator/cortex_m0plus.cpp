@@ -310,7 +310,7 @@ private:
         else if ((instr & 0xFC00) == 0x4400) {
             executeHiReg(instr);
         }
-        // LDR/STR with immediate offset - 011xx
+        // LDR/STR with immediate offset - 011xx (word 0110x, byte 0111x)
         else if ((instr & 0xE000) == 0x6000) {
             executeLdrStrImmediate(instr);
         }
@@ -318,7 +318,7 @@ private:
         else if ((instr & 0xF000) == 0x5000) {
             executeLdrStrRegister(instr);
         }
-        // LDR/STR sign-extended - 1000xx
+        // LDRH/STRH with immediate offset - 1000x
         else if ((instr & 0xF000) == 0x8000) {
             executeLdrStrSignExtended(instr);
         }
@@ -739,16 +739,18 @@ private:
         }
     }
 
-    // LDR/STR with immediate offset
+    // LDR/STR with immediate offset (Thumb 0110x word, 0111x byte)
     void executeLdrStrImmediate(uint16_t instr) {
         uint32_t rd = instr & 0x7;
         uint32_t rn = (instr >> 3) & 0x7;
         uint32_t imm5 = (instr >> 6) & 0x1F;
-        uint32_t size = (instr >> 10) & 0x3; // bits 11-10: 00=word, 01=byte, 10=halfword
-        // ARM Thumb encoding: bit 12 = 0 -> LDR (load), 1 -> STR (store)
-        bool isLoad = ((instr >> 12) & 1) == 0;
+        // Thumb encoding: bit 12 selects the access size (0=word, 1=byte),
+        // bit 11 the direction (0=STR, 1=LDR); imm5 is scaled by the size.
+        const bool isByte = ((instr >> 12) & 1) != 0;
+        const uint32_t size = isByte ? 1u : 4u;
+        const bool isLoad = ((instr >> 11) & 1) != 0;
 
-        uint32_t addr = m_state.regs.r[rn] + (imm5 * (size == 1 ? 1 : (size == 2 ? 2 : 4)));
+        uint32_t addr = m_state.regs.r[rn] + (imm5 * size);
 
         if (addr >= 0xD0000000 && addr < 0xD0000100) {
             qCDebug(emulatorLog) << "CPU LDR/STR: PC=0x" << QString::number(m_state.regs.r[15] - 2, 16)
@@ -767,79 +769,80 @@ private:
         }
 
         if (isLoad) {
-            if (size == 1) { // byte
+            if (isByte) {
                 m_state.regs.r[rd] = m_memory->read8(addr);
-            } else if (size == 2) { // halfword
-                m_state.regs.r[rd] = m_memory->read16(addr);
-            } else { // word
+            } else {
                 m_state.regs.r[rd] = m_memory->read32(addr);
             }
         } else {
-            if (size == 1) { // byte
+            if (isByte) {
                 m_memory->write8(addr, m_state.regs.r[rd] & 0xFF);
-            } else if (size == 2) { // halfword
-                m_memory->write16(addr, m_state.regs.r[rd] & 0xFFFF);
-            } else { // word
+            } else {
                 m_memory->write32(addr, m_state.regs.r[rd]);
             }
         }
     }
 
-    // LDR/STR register offset
+    // LDR/STR register offset (Thumb 0101 xx Rm Rn Rd)
     void executeLdrStrRegister(uint16_t instr) {
         uint32_t rd = instr & 0x7;
         uint32_t rn = (instr >> 3) & 0x7;
         uint32_t rm = (instr >> 6) & 0x7;
-        bool isByte = (instr >> 10) & 1;
-        bool isLoad = (instr >> 11) & 1;
+        // bits[11:9] select the operation:
+        // 000=STR 001=STRH 010=STRB 011=LDRSB 100=LDR 101=LDRH 110=LDRB 111=LDRSH
+        const uint32_t op = (instr >> 9) & 0x7;
 
         uint32_t addr = m_state.regs.r[rn] + m_state.regs.r[rm];
 
-        if (isLoad) {
-            if (isByte) {
-                m_state.regs.r[rd] = m_memory->read8(addr);
-            } else {
-                m_state.regs.r[rd] = m_memory->read32(addr);
-            }
-        } else {
-            if (isByte) {
-                m_memory->write8(addr, m_state.regs.r[rd] & 0xFF);
-            } else {
-                m_memory->write32(addr, m_state.regs.r[rd]);
-            }
+        switch (op) {
+        case 0: // STR
+            m_memory->write32(addr, m_state.regs.r[rd]);
+            break;
+        case 1: // STRH
+            m_memory->write16(addr, m_state.regs.r[rd] & 0xFFFF);
+            break;
+        case 2: // STRB
+            m_memory->write8(addr, m_state.regs.r[rd] & 0xFF);
+            break;
+        case 3: // LDRSB
+            m_state.regs.r[rd] = uint32_t(int32_t(int8_t(m_memory->read8(addr))));
+            break;
+        case 4: // LDR
+            m_state.regs.r[rd] = m_memory->read32(addr);
+            break;
+        case 5: // LDRH
+            m_state.regs.r[rd] = m_memory->read16(addr);
+            break;
+        case 6: // LDRB
+            m_state.regs.r[rd] = m_memory->read8(addr);
+            break;
+        case 7: // LDRSH
+            m_state.regs.r[rd] = uint32_t(int32_t(int16_t(m_memory->read16(addr))));
+            break;
         }
     }
 
-    // LDR/STR sign-extended
+    // LDRH/STRH with immediate offset (Thumb 1000 0/1 imm5 Rn Rd)
     void executeLdrStrSignExtended(uint16_t instr) {
         uint32_t rd = instr & 0x7;
         uint32_t rn = (instr >> 3) & 0x7;
-        uint32_t rm = (instr >> 6) & 0x7;
-        bool isByte = (instr >> 11) & 1; // H for halfword
-        bool isLoad = (instr >> 12) & 1;
+        uint32_t imm5 = (instr >> 6) & 0x1F;
+        const bool isLoad = ((instr >> 11) & 1) != 0; // bit 11: 0=STRH, 1=LDRH
 
-        uint32_t addr = m_state.regs.r[rn] + m_state.regs.r[rm];
+        uint32_t addr = m_state.regs.r[rn] + (imm5 * 2);
 
         if (isLoad) {
-            if (isByte) { // LDRB
-                m_state.regs.r[rd] = m_memory->read8(addr);
-            } else { // LDRH
-                m_state.regs.r[rd] = m_memory->read16(addr);
-            }
+            m_state.regs.r[rd] = m_memory->read16(addr);
         } else {
-            if (isByte) { // STRB
-                m_memory->write8(addr, m_state.regs.r[rd] & 0xFF);
-            } else { // STRH
-                m_memory->write16(addr, m_state.regs.r[rd] & 0xFFFF);
-            }
+            m_memory->write16(addr, m_state.regs.r[rd] & 0xFFFF);
         }
     }
 
-    // LDR/STR SP-relative
+    // LDR/STR SP-relative (Thumb 1001 0/1 Rd imm8)
     void executeLdrStrSpRelative(uint16_t instr) {
         uint32_t rd = (instr >> 8) & 0x7;
         uint32_t imm8 = instr & 0xFF;
-        bool isLoad = (instr >> 12) & 1;
+        const bool isLoad = ((instr >> 11) & 1) != 0; // bit 11: 0=STR, 1=LDR
 
         uint32_t addr = m_state.regs.r[13] + (imm8 * 4);
 

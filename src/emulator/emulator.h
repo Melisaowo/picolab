@@ -114,6 +114,10 @@ public:
     void stopRspServer();
     bool isRspServerRunning() const;
 
+    // Address of a symbol in the loaded firmware (0 if not found).
+    // Lets tests and tooling locate globals build-independently.
+    uint32_t symbolAddress(const QString& name) const;
+
 signals:
     void stateChanged(State state);
     void errorOccurred(const QString& error);

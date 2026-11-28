@@ -39,10 +39,12 @@ private slots:
         emu.readMemory(0x2004200b, &bufVal, 1);
         std::cout << "Buffer at 0x2004200b (sp+15): 0x" << std::hex << (int)bufVal << std::dec << std::endl;
 
-        // Check result at 0x200001c8
+        // Check result via its ELF symbol (build-independent)
+        uint32_t resultAddr = emu.symbolAddress("g_who_am_i_result");
+        QVERIFY2(resultAddr != 0, "g_who_am_i_result symbol missing from fixture ELF");
         uint8_t resultValue = 0;
-        emu.readMemory(0x200001c8, &resultValue, 1);
-        std::cout << "Result at 0x200001c8: 0x" << std::hex << (int)resultValue << std::dec << std::endl;
+        emu.readMemory(resultAddr, &resultValue, 1);
+        std::cout << "Result at 0x" << std::hex << resultAddr << ": 0x" << (int)resultValue << std::dec << std::endl;
 
         // Check a range around result
         for (uint32_t addr = 0x200001c0; addr < 0x200001d0; addr++) {

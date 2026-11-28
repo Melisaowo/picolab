@@ -34,9 +34,14 @@ bool RspServer::start(quint16 port) {
 
 void RspServer::stop() {
     if (m_client) {
-        m_client->disconnectFromHost();
-        m_client->deleteLater();
+        QTcpSocket* client = m_client;
         m_client = nullptr;
+        // Tear down through a local pointer: disconnectFromHost() can
+        // synchronously re-enter onClientDisconnected() (same-thread signal),
+        // which must not touch m_client again.
+        client->disconnect(this);
+        client->disconnectFromHost();
+        client->deleteLater();
     }
     m_server->close();
     m_connected = false;
@@ -74,8 +79,10 @@ void RspServer::onNewConnection() {
 
 void RspServer::onClientDisconnected() {
     if (m_client) {
-        m_client->deleteLater();
+        QTcpSocket* client = m_client;
         m_client = nullptr;
+        client->disconnect(this);
+        client->deleteLater();
     }
     m_connected = false;
     qCInfo(emulatorLog) << "RSP client disconnected";

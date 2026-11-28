@@ -25,6 +25,25 @@ private slots:
         Logger::shutdown();
     }
 
+    void testRspServerInitialStopReply() {
+        // Fixture-free regression: a plain TCP client must receive the
+        // initial stop reply ($S05) pushed on connect.
+        Emulator emu;
+        quint16 testPort = 13355;
+        emu.startRspServer(testPort);
+        QVERIFY(emu.isRspServerRunning());
+
+        QTcpSocket socket;
+        socket.connectToHost(QHostAddress::LocalHost, testPort);
+        QVERIFY(socket.waitForConnected(5000));
+        QTRY_VERIFY_WITH_TIMEOUT(socket.bytesAvailable() > 0, 3000);
+        QByteArray response = socket.readAll();
+        QVERIFY2(response.startsWith('$'), qPrintable("initial reply was: " + response));
+
+        socket.disconnectFromHost();
+        emu.stopRspServer();
+    }
+
     void testRspServerStarts() {
         Emulator emu;
         // Load MVP firmware which has working I2C/MPU6050

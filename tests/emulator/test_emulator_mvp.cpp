@@ -75,9 +75,11 @@ private slots:
         emu.readMemory(0x2004200b, &bufVal, 1);
         std::cout << "DEBUG: Buffer at 0x2004200b (sp+15) = 0x" << std::hex << (int)bufVal << std::dec << std::endl;
 
-        // Check result at fixed RAM address 0x200001c8 (where firmware stores g_who_am_i_result)
+        // Read g_who_am_i_result via its ELF symbol (build-independent)
+        uint32_t resultAddr = emu.symbolAddress("g_who_am_i_result");
+        QVERIFY2(resultAddr != 0, "g_who_am_i_result symbol missing from fixture ELF");
         uint8_t resultValue = 0;
-        bool result = emu.readMemory(0x200001c8, &resultValue, 1);
+        bool result = emu.readMemory(resultAddr, &resultValue, 1);
         QVERIFY(result);
 
         // Debug: check final PC and result value
@@ -93,7 +95,7 @@ private slots:
         }
 
         // The firmware should have read WHO_AM_I (0x68) from MPU6050
-        // and stored it at 0x200001c8 (g_who_am_i_result)
+        // and stored it in g_who_am_i_result (looked up via its symbol)
         QCOMPARE(resultValue, 0x68);
     }
 
