@@ -3,6 +3,7 @@
 #include <QWidget>
 #include <QVBoxLayout>
 #include <QLabel>
+#include <QStringList>
 #include <QPushButton>
 #include <QListWidget>
 #include <QScrollArea>
@@ -16,10 +17,14 @@ public:
     explicit WelcomeView(QWidget* parent = nullptr);
     ~WelcomeView() override;
 
+    // Show/hide the setup-check warnings box (missing external tools)
+    void setEnvironmentWarnings(const QStringList& warnings);
+
 signals:
     void newProjectRequested();
     void openProjectRequested();
     void openRecentProject(const QString& path);
+    void openSettingsRequested();
 
 private:
     void setupUi();
@@ -28,6 +33,7 @@ private:
 
     QListWidget* m_recentProjectsList = nullptr;
     QLabel* m_versionLabel = nullptr;
+    QLabel* m_envLabel = nullptr;
 };
 
 } // namespace picolab

@@ -15,6 +15,7 @@
 #include <QPixmap>
 #include <QTimer>
 #include <QPainter>
+#include <QFontDatabase>
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
@@ -63,6 +64,29 @@ int main(int argc, char* argv[]) {
     // Initialize config
     picolab::Config::initialize("PicoLab", "PicoLab");
 
+    // Load application stylesheet (DESIGN_PLAN dark theme)
+    {
+        QString style;
+        QFile styleFile(":/styles/picolab.qss");
+        if (styleFile.open(QFile::ReadOnly | QFile::Text)) {
+            style = QTextStream(&styleFile).readAll();
+            LOG_INFO("Stylesheet loaded from resources");
+        } else {
+            // Fallback: filesystem location (development builds)
+            QString devStylePath = picolab::Paths::appDataDir() + "/../resources/styles/picolab.qss";
+            QFile devStyleFile(devStylePath);
+            if (devStyleFile.open(QFile::ReadOnly | QFile::Text)) {
+                style = QTextStream(&devStyleFile).readAll();
+                LOG_INFO_F("Stylesheet loaded from filesystem: %s", qPrintable(devStylePath));
+            } else {
+                LOG_WARNING("Stylesheet not found; using default Qt style");
+            }
+        }
+        if (!style.isEmpty()) {
+            app.setStyleSheet(style);
+        }
+    }
+
     LOG_INFO("=== PicoLab Starting ===");
     LOG_INFO_F("Version: %s", qPrintable(picolab::versionString()));
     LOG_INFO_F("Build Date: %s", qPrintable(picolab::buildDate()));
@@ -72,21 +96,7 @@ int main(int argc, char* argv[]) {
     LOG_INFO_F("Config Dir: %s", qPrintable(picolab::Paths::configDir()));
     LOG_INFO_F("Logs Dir: %s", qPrintable(picolab::Paths::logsDir()));
 
-    // Show splash screen
-    QSplashScreen splash;
-    QPixmap splashPixmap(400, 200);
-    splashPixmap.fill(Qt::white);
-    {
-        QPainter painter(&splashPixmap);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.drawText(splashPixmap.rect(), Qt::AlignCenter,
-            "PicoLab\nVersion " + picolab::versionString() + "\n\nLoading...");
-    }
-    splash.setPixmap(splashPixmap);
-    splash.show();
-    app.processEvents();
-
-    // Create main window
+    // Create main window (no splash for debugging)
     picolab::MainWindow mainWindow;
 
     // Initialize subsystems
@@ -104,11 +114,10 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    // Finish splash
-    splash.finish(&mainWindow);
-
     // Show main window
     mainWindow.show();
+    mainWindow.raise();
+    mainWindow.activateWindow();
 
     LOG_INFO("PicoLab started successfully");
 

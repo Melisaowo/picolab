@@ -11,7 +11,7 @@ class Timer : public QObject {
 
 public:
     static constexpr uint32_t TIMER_BASE = 0x40054000;
-    static constexpr uint32_t TIMER_SIZE = 0x1000;  // 4KB
+    static constexpr uint32_t TIMER_SIZE = 0x44;  // 68 bytes - matches RP2040 timer_hw_t struct size
     static constexpr int NUM_ALARMS = 4;
 
     // Register offsets

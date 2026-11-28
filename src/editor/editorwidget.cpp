@@ -1,4 +1,9 @@
 #include "editorwidget.h"
+#include <QAbstractItemView>
+#include <QCompleter>
+#include <QProcess>
+#include <QScrollBar>
+#include <QStandardPaths>
 #include "syntaxhighlighter.h"
 #include "config.h"
 #include "logger.h"
@@ -38,6 +43,31 @@ void LineNumberArea::paintEvent(QPaintEvent* event) {
 // EditorWidget implementation
 EditorWidget::EditorWidget(QWidget* parent)
     : QPlainTextEdit(parent) {
+    // Basic autocomplete (spec 10.1): C keywords + common Pico SDK APIs.
+    // Projects can install a richer model via setCompleter().
+    static const QStringList kCompletions = {
+        "auto", "break", "case", "char", "const", "continue", "default", "do",
+        "double", "else", "enum", "extern", "float", "for", "goto", "if",
+        "inline", "int", "long", "register", "restrict", "return", "short",
+        "signed", "sizeof", "static", "struct", "switch", "typedef", "union",
+        "unsigned", "void", "volatile", "while", "true", "false", "NULL",
+        "uint8_t", "uint16_t", "uint32_t", "uint64_t", "int8_t", "int16_t",
+        "int32_t", "int64_t", "size_t", "bool",
+        // Pico SDK
+        "stdio_init_all", "stdio_uart_init", "stdio_usb_init",
+        "gpio_init", "gpio_set_dir", "gpio_put", "gpio_get", "gpio_xor_mask",
+        "gpio_set_function", "gpio_pull_up", "gpio_pull_down", "gpio_put_masked",
+        "pwm_set_gpio_level", "pwm_set_wrap", "pwm_set_enabled", "pwm_init",
+        "pwm_gpio_to_slice_num", "pwm_set_clkdiv", "pwm_set_chan_level",
+        "adc_init", "adc_gpio_init", "adc_select_input", "adc_read",
+        "i2c_init", "i2c_write_blocking", "i2c_read_blocking",
+        "uart_init", "uart_putc", "uart_puts", "uart_getc", "uart_is_readable",
+        "spi_init", "spi_write_blocking", "spi_write_read_blocking",
+        "sleep_ms", "sleep_us", "busy_wait_us", "busy_wait_ms",
+        "get_absolute_time", "absolute_time_diff_us", "make_timeout_time_ms",
+    };
+    auto* completer = new QCompleter(kCompletions, this);
+    setCompleter(completer);
     m_lineNumberArea = new LineNumberArea(this);
 
     initSettings();
@@ -181,6 +211,23 @@ void EditorWidget::resizeEvent(QResizeEvent* event) {
 }
 
 void EditorWidget::keyPressEvent(QKeyEvent* event) {
+    // Completion popup: let it consume navigation/commit keys
+    const bool isShortcut = (event->key() == Qt::Key_Space)
+            && event->modifiers().testFlag(Qt::ControlModifier);
+    if (m_completer && m_completer->popup()->isVisible()) {
+        switch (event->key()) {
+        case Qt::Key_Enter:
+        case Qt::Key_Return:
+        case Qt::Key_Escape:
+        case Qt::Key_Tab:
+        case Qt::Key_Backtab:
+            event->ignore();
+            return;
+        default:
+            break;
+        }
+    }
+
     // Handle tab key
     if (event->key() == Qt::Key_Tab && !event->modifiers().testFlag(Qt::ControlModifier)) {
         if (m_useSpacesForTabs) {
@@ -239,6 +286,120 @@ void EditorWidget::keyPressEvent(QKeyEvent* event) {
     }
 
     QPlainTextEdit::keyPressEvent(event);
+
+    // Show completions while typing a word (or on Ctrl+Space)
+    if (!m_completer) return;
+    const bool hasModifier = (event->modifiers() != Qt::NoModifier)
+            && !event->modifiers().testFlag(Qt::ShiftModifier);
+    const QString completionPrefix = textUnderCursor();
+    if (!isShortcut && (hasModifier || event->text().isEmpty()
+                       || completionPrefix.length() < 2)) {
+        m_completer->popup()->hide();
+        return;
+    }
+    if (completionPrefix != m_completer->completionPrefix()) {
+        m_completer->setCompletionPrefix(completionPrefix);
+        m_completer->popup()->setCurrentIndex(
+                m_completer->completionModel()->index(0, 0));
+    }
+    QRect cr = cursorRect();
+    cr.setWidth(m_completer->popup()->sizeHintForColumn(0)
+                + m_completer->popup()->verticalScrollBar()->sizeHint().width());
+    m_completer->complete(cr);
+}
+
+bool EditorWidget::focusNextPrevChild(bool next) {
+    // Keep Tab in the editor while the completion popup is open
+    if (m_completer && m_completer->popup()->isVisible()) {
+        return false;
+    }
+    return QPlainTextEdit::focusNextPrevChild(next);
+}
+
+void EditorWidget::setCompleter(QCompleter* completer) {
+    if (m_completer) {
+        m_completer->disconnect(this);
+    }
+    m_completer = completer;
+    if (!m_completer) return;
+
+    m_completer->setWidget(this);
+    m_completer->setCompletionMode(QCompleter::PopupCompletion);
+    m_completer->setCaseSensitivity(Qt::CaseInsensitive);
+    m_completer->setWrapAround(false);
+    connect(m_completer,
+            QOverload<const QString&>::of(&QCompleter::activated),
+            this, &EditorWidget::insertCompletion);
+}
+
+QCompleter* EditorWidget::completer() const {
+    return m_completer;
+}
+
+void EditorWidget::insertCompletion(const QString& completion) {
+    if (!m_completer || m_completer->widget() != this) return;
+
+    QTextCursor tc = textCursor();
+    const int extra = completion.length() - m_completer->completionPrefix().length();
+    tc.movePosition(QTextCursor::Left);
+    tc.movePosition(QTextCursor::EndOfWord);
+    tc.insertText(completion.right(extra));
+    setTextCursor(tc);
+}
+
+QString EditorWidget::textUnderCursor() const {
+    QTextCursor tc = textCursor();
+    tc.select(QTextCursor::WordUnderCursor);
+    return tc.selectedText();
+}
+
+void EditorWidget::triggerCompletion() {
+    if (!m_completer) return;
+
+    const QString completionPrefix = textUnderCursor();
+    m_completer->setCompletionPrefix(completionPrefix);
+    m_completer->popup()->setCurrentIndex(
+            m_completer->completionModel()->index(0, 0));
+    QRect cr = cursorRect();
+    cr.setWidth(m_completer->popup()->sizeHintForColumn(0)
+                + m_completer->popup()->verticalScrollBar()->sizeHint().width());
+    m_completer->complete(cr);
+}
+
+bool EditorWidget::formatDocument() {
+    // Basic formatting support (spec 10.1) via clang-format when installed
+    const QString clangFormat = QStandardPaths::findExecutable("clang-format");
+    if (clangFormat.isEmpty()) {
+        return false;
+    }
+
+    QProcess proc;
+    proc.start(clangFormat, {QStringLiteral("--assume-filename=main.c")});
+    if (!proc.waitForStarted(1000)) {
+        return false;
+    }
+    proc.write(toPlainText().toUtf8());
+    proc.closeWriteChannel();
+    if (!proc.waitForFinished(3000)) {
+        proc.kill();
+        proc.waitForFinished(500);
+        return false;
+    }
+    if (proc.exitCode() != 0) {
+        return false;
+    }
+    const QString formatted = QString::fromUtf8(proc.readAllStandardOutput());
+    if (formatted.isEmpty()) {
+        return false;
+    }
+
+    // Single undo step for the whole format operation
+    QTextCursor cursor = textCursor();
+    cursor.beginEditBlock();
+    cursor.select(QTextCursor::Document);
+    cursor.insertText(formatted);
+    cursor.endEditBlock();
+    return true;
 }
 
 void EditorWidget::wheelEvent(QWheelEvent* event) {

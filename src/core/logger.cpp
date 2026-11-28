@@ -8,6 +8,7 @@
 namespace picolab {
 
 static std::unique_ptr<Logger> s_instance;
+static bool s_initialized = false;
 
 Logger& Logger::instance() {
     if (!s_instance) {
@@ -17,8 +18,12 @@ Logger& Logger::instance() {
 }
 
 void Logger::initialize(const QString& logDir, LogLevel level) {
+    if (s_initialized) {
+        return; // Already initialized, don't reinitialize
+    }
     if (s_instance) {
-        return;
+        // Instance exists but somehow not marked initialized - clean up first
+        s_instance.reset();
     }
 
     QString dir = logDir;
@@ -37,10 +42,15 @@ void Logger::initialize(const QString& logDir, LogLevel level) {
     }
     s_instance->m_level = level;
     s_instance->m_logDir = dir;
+    s_initialized = true;
 
     // Log startup message
     s_instance->info(__FILE__, __LINE__, __FUNCTION__,
         QString("Logger initialized. Log file: %1").arg(logFile));
+}
+
+bool Logger::isInitialized() {
+    return s_initialized;
 }
 
 void Logger::shutdown() {

@@ -103,7 +103,10 @@ void Gpio::write(int pin, bool value) {
     if (value) m_out |= (1u << pin);
     else m_out &= ~(1u << pin);
     m_pins[pin].outputValue = value;
+    // Loop-back: the level driving the pad is what its input path observes
+    m_pins[pin].inputValue = value;
     updateSioGpioOut();
+    updateSioGpioIn();
     emit pinChanged(pin, value);
 }
 
@@ -117,10 +120,12 @@ void Gpio::writeMasked(uint32_t mask, uint32_t values) {
     for (size_t i = 0; i < static_cast<size_t>(NUM_PINS); ++i) {
         if (mask & (1u << i)) {
             m_pins[i].outputValue = values & (1u << i);
+            m_pins[i].inputValue = values & (1u << i);
             emit pinChanged(i, values & (1u << i));
         }
     }
     updateSioGpioOut();
+    updateSioGpioIn();
 }
 
 uint32_t Gpio::readMasked(uint32_t mask) const {

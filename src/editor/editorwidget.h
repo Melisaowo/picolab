@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QPlainTextEdit>
+#include <QCompleter>
 #include <QWidget>
 #include <QPaintEvent>
 #include <QResizeEvent>
@@ -62,6 +63,10 @@ public:
     void setColorScheme(const QString& scheme);
     QString colorScheme() const;
 
+    // Basic autocomplete (spec 10.1)
+    void setCompleter(QCompleter* completer);
+    QCompleter* completer() const;
+
     // Syntax highlighter
     SyntaxHighlighter* syntaxHighlighter() const;
     void setSyntaxHighlighter(SyntaxHighlighter* highlighter);
@@ -82,6 +87,12 @@ public:
     // Brace matching
     void highlightMatchingBrace();
 
+public slots:
+    // Show the completion popup for the word under the cursor
+    void triggerCompletion();
+    // Format the document with clang-format (false if unavailable)
+    bool formatDocument();
+
 signals:
     void lineNumberAreaWidthChanged(int width);
     void cursorPositionChanged(int line, int column);
@@ -91,6 +102,7 @@ protected:
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
+    bool focusNextPrevChild(bool next) override;
     void wheelEvent(QWheelEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
     void focusInEvent(QFocusEvent* event) override;
@@ -105,6 +117,7 @@ private slots:
     void onUpdateRequest(const QRect& rect, int dy);
     void onCursorPositionChanged();
     void onModificationChanged(bool modified);
+    void insertCompletion(const QString& completion);
 
 private:
     void initSettings();
@@ -113,6 +126,9 @@ private:
     void highlightCurrentLine();
     void applyColorScheme();
     QMenu* createStandardContextMenu();
+    QString textUnderCursor() const;
+
+    QCompleter* m_completer = nullptr;
 
     LineNumberArea* m_lineNumberArea = nullptr;
     SyntaxHighlighter* m_syntaxHighlighter = nullptr;

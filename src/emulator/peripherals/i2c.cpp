@@ -85,8 +85,13 @@ void I2CPeripheral::reset() {
     m_impl->fsSclHcnt = 0x06;
     m_impl->fsSclLcnt = 0x0D;
     m_impl->slvDataNackOnly = 0;
+    resetTransactionState();
+}
+
+void I2CPeripheral::resetTransactionState() {
     m_impl->pendingRegAddr = 0;
     m_impl->hasPendingRegAddr = false;
+    m_impl->txAbrtSource = 0;
 }
 
 void I2CPeripheral::addDevice(const Device& device) {
@@ -161,6 +166,7 @@ bool I2CPeripheral::writeRegister(uint32_t offset, uint32_t value) {
                     qCWarning(emulatorLog) << "I2C READ: device not found at target 0x" << QString::number(m_impl->targetAddress, 16);
                     m_impl->txAbrtSource = 0x01; // ABRT_7B_ADDR_NOACK
                     m_impl->intrStat |= 0x40; // TX_ABRT
+                    resetTransactionState();
                 }
 
                 if (stop) {
@@ -216,10 +222,12 @@ bool I2CPeripheral::writeRegister(uint32_t offset, uint32_t value) {
                         } else {
                             m_impl->txAbrtSource = 0x08; // ABRT_TXDATA_NOACK
                             m_impl->intrStat |= 0x40; // TX_ABRT
+                            resetTransactionState();
                         }
                     } else {
                         m_impl->txAbrtSource = 0x01; // ABRT_7B_ADDR_NOACK
                         m_impl->intrStat |= 0x40; // TX_ABRT
+                        resetTransactionState();
                     }
                     m_impl->hasPendingRegAddr = false;
                     m_impl->intrStat |= 0x200; // STOP_DET
@@ -264,6 +272,7 @@ bool I2CPeripheral::writeRegister(uint32_t offset, uint32_t value) {
         case IC_CLR_INTR:
             m_impl->intrStat = 0;
             m_impl->txAbrtSource = 0;
+            resetTransactionState();
             break;
         case IC_CLR_RX_UNDER:
             m_impl->intrStat &= ~0x01u;

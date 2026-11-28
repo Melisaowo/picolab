@@ -17,6 +17,19 @@ public:
 
     // Project lifecycle
     Project* createProject(const QString& name, const QString& path, Project::Type type = Project::Type::PicoApplication);
+
+    // Wizard-driven creation: creates <path>/<name>/ and generates the
+    // selected project template into it before opening the project.
+    struct CreateProjectParams {
+        QString name;        // project/directory name (required)
+        QString path;        // parent directory (required)
+        QString displayName; // defaults to name
+        QString templateId;  // ProjectTemplate id; empty = no template files
+        QString boardType;   // "pico", "pico2", "custom"
+        QString sdkPath;     // optional, persisted to config when set
+        Project::Type type = Project::Type::PicoApplication;
+    };
+    Project* createProjectFromWizard(const CreateProjectParams& params);
     bool openProject(const QString& projectFilePath);
     bool closeProject();
     bool saveProject();

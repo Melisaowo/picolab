@@ -6,6 +6,7 @@
 #include "logger.h"
 #include <QFileDialog>
 #include <QMessageBox>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 
@@ -33,6 +34,10 @@ ProjectWizard::ProjectWizard(QWidget* parent)
 }
 
 ProjectWizard::~ProjectWizard() = default;
+
+void ProjectWizard::setProjectManager(ProjectManager* manager) {
+    m_projectManager = manager;
+}
 
 ProjectWizard::WizardData ProjectWizard::wizardData() const {
     WizardData data;

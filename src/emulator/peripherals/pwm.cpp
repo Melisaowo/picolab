@@ -43,6 +43,11 @@ void Pwm::setSliceTop(int slice, uint16_t top) {
     m_slices[slice].top = top;
 }
 
+uint16_t Pwm::sliceTop(int slice) const {
+    if (slice < 0 || slice >= NUM_SLICES) return 0;
+    return static_cast<uint16_t>(m_slices[slice].top);
+}
+
 void Pwm::setSliceDiv(int slice, uint16_t div) {
     if (slice < 0 || slice >= NUM_SLICES) return;
     m_slices[slice].div = div;

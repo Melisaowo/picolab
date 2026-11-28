@@ -4,6 +4,7 @@
 #include <QTabWidget>
 #include <QWidget>
 #include <QVBoxLayout>
+#include <QGroupBox>
 #include <QFormLayout>
 #include <QSpinBox>
 #include <QComboBox>
@@ -35,6 +36,7 @@ private:
     void setupUi();
     void loadSettings();
     void saveSettings();
+    void updateEnvironmentStatus();
 
     QTabWidget* m_tabWidget = nullptr;
 
@@ -57,6 +59,8 @@ private:
     QLineEdit* m_armGccPath = nullptr;
     QLineEdit* m_cmakePath = nullptr;
     QLineEdit* m_ninjaPath = nullptr;
+    QGroupBox* m_envGroup = nullptr;
+    QVBoxLayout* m_envLayout = nullptr;
     QSpinBox* m_buildJobs = nullptr;
     QComboBox* m_buildType = nullptr;
     QCheckBox* m_verboseBuild = nullptr;

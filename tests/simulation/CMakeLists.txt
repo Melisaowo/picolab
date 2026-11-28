@@ -16,6 +16,24 @@ add_test(NAME test_physics_engine COMMAND test_physics_engine)
 
 set_tests_properties(test_physics_engine PROPERTIES TIMEOUT 60)
 
+add_executable(test_emulator_bridge
+    test_emulator_bridge.cpp
+)
+
+target_link_libraries(test_emulator_bridge PRIVATE
+    PicoLabSimulation
+    PicoLabEmulator
+    PicoLabCore
+    Qt6::Test
+    Qt6::Core
+)
+
+target_compile_features(test_emulator_bridge PRIVATE cxx_std_20)
+
+add_test(NAME test_emulator_bridge COMMAND test_emulator_bridge)
+
+set_tests_properties(test_emulator_bridge PROPERTIES TIMEOUT 60)
+
 add_executable(test_visualization
     test_visualization.cpp
 )

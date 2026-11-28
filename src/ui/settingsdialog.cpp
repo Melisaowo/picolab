@@ -1,4 +1,6 @@
 #include "settingsdialog.h"
+#include "buildmanager.h"
+#include <QLabel>
 #include "config.h"
 #include "paths.h"
 #include <QFileDialog>
@@ -66,6 +68,12 @@ void SettingsDialog::setupUi() {
     m_buildTab = new QWidget();
     auto* buildLayout = new QFormLayout(m_buildTab);
 
+    // Environment self-check (green/red status per tool - a fresh machine
+    // sees at a glance what is missing before building firmware)
+    m_envGroup = new QGroupBox("Environment", m_buildTab);
+    m_envLayout = new QVBoxLayout(m_envGroup);
+    buildLayout->addRow(m_envGroup);
+
     auto* picoSdkLayout = new QHBoxLayout();
     m_picoSdkPath = new QLineEdit(this);
     m_picoSdkPath->setPlaceholderText("Path to Pico SDK");
@@ -115,6 +123,11 @@ void SettingsDialog::setupUi() {
 
     m_tabWidget->addTab(m_buildTab, "Build");
 
+    // Re-check the environment whenever the tool paths change
+    for (QLineEdit* edit : {m_picoSdkPath, m_armGccPath, m_cmakePath, m_ninjaPath}) {
+        connect(edit, &QLineEdit::textChanged, this, &SettingsDialog::updateEnvironmentStatus);
+    }
+
     // Simulation tab
     m_simulationTab = new QWidget();
     auto* simLayout = new QFormLayout(m_simulationTab);
@@ -159,6 +172,33 @@ void SettingsDialog::setupUi() {
     layout->addWidget(m_buttonBox);
 }
 
+void SettingsDialog::updateEnvironmentStatus() {
+    if (!m_envLayout) return;
+
+    while (QLayoutItem* item = m_envLayout->takeAt(0)) {
+        if (QWidget* widget = item->widget()) {
+            widget->deleteLater();
+        }
+        delete item;
+    }
+
+    const auto items = BuildManager::checkEnvironment(
+        m_picoSdkPath->text().trimmed(), m_armGccPath->text().trimmed(),
+        m_cmakePath->text().trimmed(), m_ninjaPath->text().trimmed());
+
+    for (const auto& item : items) {
+        const QString icon = item.ok
+                ? "<span style=\"color:#5DBB63; font-weight:bold;\">&#10003;</span>"
+                : "<span style=\"color:#E05A4E; font-weight:bold;\">&#10007;</span>";
+        auto* label = new QLabel(
+                QString("%1 <b>%2</b> &mdash; %3")
+                        .arg(icon, item.name.toHtmlEscaped(), item.detail.toHtmlEscaped()),
+                m_envGroup);
+        label->setWordWrap(true);
+        m_envLayout->addWidget(label);
+    }
+}
+
 void SettingsDialog::loadSettings() {
     Config::EditorSettings ed = Config::instance().editorSettings();
     m_fontFamily->setCurrentFont(QFont(ed.fontFamily));
@@ -190,10 +230,13 @@ void SettingsDialog::loadSettings() {
     m_showStatusBar->setChecked(us.showStatusBar);
     m_showToolBar->setChecked(us.showToolBar);
     m_theme->setCurrentText(us.theme.isEmpty() ? QString() : us.theme[0].toUpper() + us.theme.mid(1));
+    updateEnvironmentStatus();
 }
 
 void SettingsDialog::saveSettings() {
-    Config::EditorSettings ed;
+    // Read-modify-write each settings struct so unrelated fields
+    // (recent projects, window geometry, custom cmake args, ...) are preserved.
+    Config::EditorSettings ed = Config::instance().editorSettings();
     ed.fontFamily = m_fontFamily->currentFont().family();
     ed.fontSize = m_fontSize->value();
     ed.showLineNumbers = m_showLineNumbers->isChecked();
@@ -206,7 +249,7 @@ void SettingsDialog::saveSettings() {
     ed.colorScheme = m_colorScheme->currentText().toLower();
     Config::instance().setEditorSettings(ed);
 
-    Config::BuildSettings bs;
+    Config::BuildSettings bs = Config::instance().buildSettings();
     bs.picoSdkPath = m_picoSdkPath->text();
     bs.armGccPath = m_armGccPath->text();
     bs.cmakePath = m_cmakePath->text();
@@ -216,13 +259,13 @@ void SettingsDialog::saveSettings() {
     bs.verboseBuild = m_verboseBuild->isChecked();
     Config::instance().setBuildSettings(bs);
 
-    Config::SimulationSettings ss;
+    Config::SimulationSettings ss = Config::instance().simulationSettings();
     ss.physicsTimestep = m_physicsTimestep->value();
     ss.enable3DVisualization = m_enable3DVisualization->isChecked();
     ss.enablePhysicsDebugDraw = m_enablePhysicsDebug->isChecked();
     Config::instance().setSimulationSettings(ss);
 
-    Config::UISettings us;
+    Config::UISettings us = Config::instance().uiSettings();
     us.showStatusBar = m_showStatusBar->isChecked();
     us.showToolBar = m_showToolBar->isChecked();
     us.theme = m_theme->currentText().toLower();

@@ -47,7 +47,8 @@ sudo apt install -y qemu-user-static
 ### Quick Start
 ```bash
 # Clone repository
-cd /mnt/picolab-data/PicoLab/repository
+git clone https://github.com/yourusername/picolab.git
+cd picolab
 
 # Configure with Ninja (recommended)
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release

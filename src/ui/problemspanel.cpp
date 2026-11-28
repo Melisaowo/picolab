@@ -206,4 +206,37 @@ void ProblemsPanel::onClearProblems() {
     clearProblems();
 }
 
+void ProblemsPanel::addProblem(const BuildParser::ParsedMessage& msg) {
+    Problem problem = convertFromParsedMessage(msg);
+    if (!problem.message.isEmpty()) {
+        addProblem(problem);
+    }
+}
+
+ProblemsPanel::Problem ProblemsPanel::convertFromParsedMessage(const BuildParser::ParsedMessage& msg) const {
+    Problem problem;
+    problem.file = msg.file;
+    problem.line = msg.line;
+    problem.column = msg.column;
+    problem.message = msg.message;
+    problem.rawMessage = msg.rawLine;
+
+    switch (msg.type) {
+        case BuildParser::MessageType::Error:
+            problem.type = ProblemType::Error;
+            break;
+        case BuildParser::MessageType::Warning:
+            problem.type = ProblemType::Warning;
+            break;
+        case BuildParser::MessageType::Note:
+            problem.type = ProblemType::Info;
+            break;
+        default:
+            problem.type = ProblemType::Info;
+            break;
+    }
+
+    return problem;
+}
+
 } // namespace picolab

@@ -26,6 +26,7 @@ public:
     static Logger& instance();
     static void initialize(const QString& logDir = QString(), LogLevel level = LogLevel::Info);
     static void shutdown();
+    static bool isInitialized();
 
     // Prevent copying
     Logger(const Logger&) = delete;

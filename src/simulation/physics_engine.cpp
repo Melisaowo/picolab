@@ -59,9 +59,10 @@ void PhysicsEngine::step(double dt, const ControlInputs& inputs) {
     // Update battery
     std::array<double, 4> motorCurrents;
     for (int i = 0; i < 4; ++i) {
-        // Simplified current model: I = thrust / (Kv * V)
+        // Realistic motor current model: no-load draw + ~1.8 A per newton of
+        // thrust (typical 5-inch brushless setup)
         double thrust = m_params.thrustCoeff * m_motorRpms[i] * m_motorRpms[i];
-        motorCurrents[i] = thrust / (m_params.motorKv * m_batteryVoltage / 60.0);
+        motorCurrents[i] = 0.3 + thrust * 1.8;
     }
     updateBattery(dt, motorCurrents);
 
@@ -77,6 +78,10 @@ void PhysicsEngine::updateMotors(double dt, const ControlInputs& inputs) {
     double maxRpm = m_params.motorKv * m_batteryVoltage;  // No-load RPM
 
     for (int i = 0; i < 4; ++i) {
+        if (m_motorFailed[size_t(i)]) {
+            m_motorRpms[i] = 0.0;
+            continue;
+        }
         double targetRpm = m_motorCmds[i] * maxRpm;
 
         // Exponential approach to target
@@ -171,7 +176,26 @@ void PhysicsEngine::updateDynamics(double dt, const ControlInputs& inputs) {
     } else {
         // Fallback: keep previous orientation
         m_state.orientation = m_state.orientation.normalized();
+        if (!std::isfinite(m_state.orientation.scalar())) {
+            m_state.orientation = QQuaternion(1, 0, 0, 0);
+        }
     }
+
+    // Numerical safety: a bad parameter set or an outsized step must never
+    // corrupt the state with NaN/inf, and runaway velocities are clamped so
+    // the integrator stays stable.
+    auto sanitize = [](QVector3D& v, float maxLen) {
+        if (!std::isfinite(v.x()) || !std::isfinite(v.y()) || !std::isfinite(v.z())) {
+            v = QVector3D(0, 0, 0);
+            return;
+        }
+        const float len = v.length();
+        if (len > maxLen) {
+            v *= maxLen / len;
+        }
+    };
+    sanitize(m_state.velocity, 200.0f);        // m/s
+    sanitize(m_state.angularVelocity, 100.0f); // rad/s
 }
 
 QVector3D PhysicsEngine::computeThrustForce() const {
@@ -215,11 +239,13 @@ QVector3D PhysicsEngine::computeThrustMoment() const {
 
 QVector3D PhysicsEngine::computeAeroForces() const {
     // Simple drag model: F_drag = -0.5 * rho * Cd * A * v^2 * sign(v)
-    // Using linear approximation for small velocities
-    QVector3D vel = m_state.velocity;
+    // Using linear approximation for small velocities. Drag acts on the
+    // AIR-RELATIVE velocity: the wind is world-frame (NED), velocity is body.
+    QVector3D vel = m_state.velocity -
+            m_state.orientation.conjugated().rotatedVector(m_windWorld);
     double speed = vel.length();
 
-    if (speed < 0.1) return QVector3D(0, 0, 0);
+    if (!(speed > 0.1) || !std::isfinite(speed)) return QVector3D(0, 0, 0);
 
     // Drag opposite to velocity
     QVector3D dragDir = -vel / speed;
@@ -258,10 +284,17 @@ void PhysicsEngine::updateBattery(double dt, const std::array<double, 4>& motorC
     double soc = 1.0 - m_batteryCapacityUsed / m_params.batteryCapacity;
     soc = std::clamp(soc, 0.0, 1.0);
 
-    // LiPo discharge curve approximation
-    double ocv = 3.0 + 1.2 * soc + 0.3 * soc * soc;  // Per cell
-    m_batteryVoltage = 4.0 * ocv - totalCurrent * m_params.batteryInternalR;
-    m_batteryVoltage = std::max(m_batteryVoltage, 12.0);  // 4S minimum
+    // LiPo discharge curve approximation (3.0 - 4.2 V per cell)
+    double ocv = 3.0 + 1.2 * soc;  // Per cell
+    if (m_fixedBatteryVoltage > 0.0) {
+        // Fixed pack voltage (battery disturbance preset) - only the load
+        // sag from the internal resistance applies
+        m_batteryVoltage = std::max(
+                m_fixedBatteryVoltage - totalCurrent * m_params.batteryInternalR, 5.0);
+    } else {
+        m_batteryVoltage = 4.0 * ocv - totalCurrent * m_params.batteryInternalR;
+        m_batteryVoltage = std::max(m_batteryVoltage, 12.0);  // 4S minimum
+    }
 
     // Temperature rise (simplified)
     m_batteryTemp += (totalCurrent * totalCurrent * m_params.batteryInternalR - (m_batteryTemp - 25.0) * 0.01) * dt;
@@ -297,6 +330,29 @@ PhysicsEngine::ImuReading PhysicsEngine::getImuReading() const {
     reading.timestamp = static_cast<uint64_t>(m_state.time * 1'000'000);
 
     return reading;
+}
+
+void PhysicsEngine::setWind(const QVector3D& windWorld) {
+    m_windWorld = windWorld;
+}
+
+void PhysicsEngine::setMotorFailure(int motor, bool failed) {
+    if (motor < 0 || motor >= 4) return;
+    m_motorFailed[size_t(motor)] = failed;
+    if (failed) {
+        m_motorRpms[motor] = 0.0;
+    }
+}
+
+void PhysicsEngine::clearMotorFailures() {
+    m_motorFailed = {false, false, false, false};
+}
+
+void PhysicsEngine::setBatteryVoltage(double volts) {
+    m_fixedBatteryVoltage = volts > 0.0 ? std::clamp(volts, 5.0, 26.0) : -1.0;
+    if (m_fixedBatteryVoltage > 0.0) {
+        m_batteryVoltage = m_fixedBatteryVoltage;
+    }
 }
 
 PhysicsEngine::BatteryState PhysicsEngine::getBatteryState() const {

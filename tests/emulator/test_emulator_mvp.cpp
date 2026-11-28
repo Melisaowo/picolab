@@ -35,7 +35,9 @@ private slots:
             // Fallback for running from build directory
             elfPath = QString(TEST_SOURCE_DIR) + "/fixtures/firmware_mvp.elf";
         }
-        QVERIFY2(QFile::exists(elfPath), qPrintable("ELF not found at: " + elfPath));
+        if (!QFile::exists(elfPath)) {
+            QSKIP("firmware_mvp.elf fixture not built - see tests/emulator/fixtures/firmware_mvp/");
+        }
 
         bool loaded = emu.loadFirmware(elfPath);
         QVERIFY2(loaded, qPrintable("Failed to load ELF: " + emu.lastError()));

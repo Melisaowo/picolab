@@ -91,12 +91,20 @@ public:
     }
 
     uint16_t read16(uint32_t address) override {
+        // Check alignment for 16-bit access
+        if (address & 0x1) {
+            qCWarning(emulatorLog) << "Unaligned 16-bit READ at 0x" << QString::number(address, 16) << " - real Cortex-M0+ would fault if UNALIGN_TRP=1";
+        }
         uint16_t val = 0;
         read(address, reinterpret_cast<uint8_t*>(&val), 2);
         return val;
     }
 
     uint32_t read32(uint32_t address) override {
+        // Check alignment for 32-bit access
+        if (address & 0x3) {
+            qCWarning(emulatorLog) << "Unaligned 32-bit READ at 0x" << QString::number(address, 16) << " - real Cortex-M0+ would fault if UNALIGN_TRP=1";
+        }
         uint32_t val = 0;
         read(address, reinterpret_cast<uint8_t*>(&val), 4);
         return val;
@@ -107,10 +115,18 @@ public:
     }
 
     void write16(uint32_t address, uint16_t value) override {
+        // Check alignment for 16-bit access
+        if (address & 0x1) {
+            qCWarning(emulatorLog) << "Unaligned 16-bit WRITE at 0x" << QString::number(address, 16) << " - real Cortex-M0+ would fault if UNALIGN_TRP=1";
+        }
         write(address, reinterpret_cast<const uint8_t*>(&value), 2);
     }
 
     void write32(uint32_t address, uint32_t value) override {
+        // Check alignment for 32-bit access
+        if (address & 0x3) {
+            qCWarning(emulatorLog) << "Unaligned 32-bit WRITE at 0x" << QString::number(address, 16) << " - real Cortex-M0+ would fault if UNALIGN_TRP=1";
+        }
         write(address, reinterpret_cast<const uint8_t*>(&value), 4);
     }
 
@@ -169,20 +185,18 @@ private:
     std::vector<Region> m_regions;
 
     Region* findRegion(uint32_t address, size_t size) {
-        for (auto& region : m_regions) {
-            uint32_t regionEnd = region.start + region.size;
-            if (address >= 0xD0000000 && address < 0xD0000100) {
-                qCDebug(emulatorLog) << "findRegion: checking region start=0x" << QString::number(region.start, 16) << " end=0x" << QString::number(regionEnd, 16) << " for addr=0x" << QString::number(address, 16);
+        // Binary search since regions are sorted by start address
+        // Find first region with start > address, then check previous region
+        auto it = std::upper_bound(m_regions.begin(), m_regions.end(), address,
+            [](uint32_t value, const Region& region) { return value < region.start; });
+
+        // Check the region before the upper_bound (could contain address)
+        if (it != m_regions.begin()) {
+            --it;
+            uint32_t regionEnd = it->start + it->size;
+            if (address >= it->start && address + size <= regionEnd) {
+                return &(*it);
             }
-            if (address >= region.start && address + size <= regionEnd) {
-                if (address >= 0xD0000000 && address < 0xD0000100) {
-                    qCDebug(emulatorLog) << "findRegion: FOUND SIO region start=0x" << QString::number(region.start, 16);
-                }
-                return &region;
-            }
-        }
-        if (address >= 0xD0000000 && address < 0xD0000100) {
-            qCDebug(emulatorLog) << "findRegion: NO region found for SIO addr=0x" << QString::number(address, 16);
         }
         return nullptr;
     }
