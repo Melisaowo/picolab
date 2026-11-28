@@ -31,7 +31,8 @@ jobs:
             qt6-declarative-dev qt6-tools-dev \
             qt6-svg-dev qt6-5compat-dev \
             pkg-config \
-            gdb-multiarch
+            gdb-multiarch \
+            xvfb
 
       - name: Setup Pico SDK
         run: |
@@ -64,11 +65,12 @@ jobs:
 
       - name: Run tests
         run: |
-          ctest --test-dir build --output-on-failure -j2
+          # GUI tests need a display - use a virtual X server
+          xvfb-run -a ctest --test-dir build --output-on-failure -j2
 
       - name: Verify main executable
         run: |
-          ./build/bin/PicoLab --help || true
+          xvfb-run -a ./build/bin/PicoLab --help || true
           ls -la build/bin/
 
   build-firmware-only:
