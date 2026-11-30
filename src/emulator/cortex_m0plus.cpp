@@ -343,7 +343,7 @@ private:
         else if ((instr & 0xF800) == 0xA800) {
             executeAddSp(instr);
         }
-        // ADD/SUB SP with immediate - 1011 000x xxxxxxxx (0xB000-0xB07F for SUB, 0xB080-0xB0FF for ADD)
+        // ADD/SUB SP with immediate - 1011 000x xxxxxxxx (bit 7: 0=ADD 0xB000-0xB07F, 1=SUB 0xB080-0xB0FF)
         // Mask 0xFF80 checks bits 15:7
         else if ((instr & 0xFF80) == 0xB000 || (instr & 0xFF80) == 0xB080) {
             executeAddSubSp(instr);
@@ -355,6 +355,44 @@ private:
         // CPS (cpsid/cpsie) - 1011 0110 011x 0010: update PRIMASK
         else if ((instr & 0xFFE8) == 0xB660) {
             m_primask = (instr >> 4) & 1;
+        }
+        // Sign/zero extend (SXTB/SXTH/UXTB/UXTH) - 1011 0010 xx: no flags
+        else if ((instr & 0xFF00) == 0xB200) {
+            uint32_t rd = instr & 0x7;
+            uint32_t rm = (instr >> 3) & 0x7;
+            uint32_t op = (instr >> 6) & 0x3;
+            uint32_t val = m_state.regs.r[rm];
+            switch (op) {
+                case 0: // SXTH
+                    m_state.regs.r[rd] = uint32_t(int32_t(int16_t(val & 0xFFFF)));
+                    break;
+                case 1: // SXTB
+                    m_state.regs.r[rd] = uint32_t(int32_t(int8_t(val & 0xFF)));
+                    break;
+                case 2: // UXTH
+                    m_state.regs.r[rd] = val & 0xFFFF;
+                    break;
+                case 3: // UXTB
+                    m_state.regs.r[rd] = val & 0xFF;
+                    break;
+            }
+        }
+        // Byte reversal (REV/REV16/REVSH) - 1011 1010 xx: no flags
+        else if ((instr & 0xFF00) == 0xBA00) {
+            uint32_t rd = instr & 0x7;
+            uint32_t rm = (instr >> 3) & 0x7;
+            uint32_t op = (instr >> 6) & 0x3;
+            uint32_t val = m_state.regs.r[rm];
+            if (op == 0) { // REV
+                m_state.regs.r[rd] = (val >> 24) | ((val >> 8) & 0x0000FF00)
+                                   | ((val << 8) & 0x00FF0000) | (val << 24);
+            } else if (op == 1) { // REV16
+                m_state.regs.r[rd] = ((val >> 8) & 0x00FF00FF) | ((val << 8) & 0xFF00FF00);
+            } else if (op == 3) { // REVSH
+                uint32_t swapped = ((val >> 8) & 0x00FF) | ((val << 8) & 0xFF00);
+                m_state.regs.r[rd] = uint32_t(int32_t(int16_t(swapped)));
+            }
+            // op 2 is reserved - treat as NOP
         }
         // Hint space (NOP/YIELD/WFE/WFI/SEV) - 1011 1111 xxxx: no-ops on M0+
         else if ((instr & 0xFF00) == 0xBF00) {
@@ -929,7 +967,8 @@ private:
     void executeAddSubSp(uint16_t instr) {
         uint32_t imm7 = instr & 0x7F;
         uint32_t imm32 = imm7 * 4;
-        bool isAdd = (instr >> 7) & 1; // Bit 7: 1=ADD, 0=SUB
+        // Bit 7: 0=ADD (1011 0000 0), 1=SUB (1011 0000 1)
+        bool isAdd = ((instr >> 7) & 1) == 0;
         if (isAdd) {
             m_state.regs.r[13] += imm32;
             qCDebug(emulatorLog) << "ADD SP, SP, #" << imm32 << " -> SP=0x" << QString::number(m_state.regs.r[13], 16);

@@ -62,6 +62,108 @@ public:
     std::unique_ptr<Dma> dmaPeripheral;
     std::unique_ptr<RspServer> rspServer;
 
+    // ---- Emulated RP2040 boot ROM ------------------------------------
+    // Function codes are two ASCII bytes: ROM_TABLE_CODE(c1, c2) = c1 | c2 << 8
+    // (see bootrom_constants.h in the Pico SDK - this is the complete RP2040
+    // bootrom function table).
+    struct RomFunction {
+        uint16_t code;
+        const char* name;
+    };
+    static constexpr RomFunction kRomFns[] = {
+        { 0x3443, "memcpy44" },               // 'C','4'
+        { 0x334C, "clz32" },                  // 'L','3'
+        { 0x434D, "memcpy" },                 // 'M','C'
+        { 0x534D, "memset" },                 // 'M','S'
+        { 0x3350, "popcount32" },             // 'P','3'
+        { 0x3352, "reverse32" },              // 'R','3'
+        { 0x3453, "memset4" },                // 'S','4'
+        { 0x3354, "ctz32" },                  // 'T','3'
+        { 0x4255, "reset_usb_boot" },         // 'U','B'
+        { 0x5843, "flash_enter_cmd_xip" },    // 'C','X'
+        { 0x5845, "flash_exit_xip" },         // 'E','X'
+        { 0x4346, "flash_flush_cache" },      // 'F','C'
+        { 0x4649, "connect_internal_flash" }, // 'I','F'
+        { 0x4552, "flash_range_erase" },      // 'R','E'
+        { 0x5052, "flash_range_program" },    // 'R','P'
+    };
+    static constexpr uint32_t kRomFnCount = sizeof(kRomFns) / sizeof(kRomFns[0]);
+    static constexpr uint32_t kRomLookupStub = 0x1e20; // rom_table_lookup entry
+    static constexpr uint32_t kRomStubBase = 0x1ea0;   // one 4-byte stub per function
+    static constexpr uint32_t kRomFuncTable = 0x0080;  // in the (unexecuted) stage2 area
+    static constexpr uint32_t kRomDataTable = 0x00c0;
+
+    // Patch the ROM root area so SDK bootrom lookups resolve to our stubs.
+    // The real boot ROM owns 0x00000000-0x00003FFF; the SDK reads the root
+    // halfwords at 0x14 (function table), 0x16 (data table) and 0x18
+    // (rom_table_lookup) and calls through them. Those addresses alias into
+    // the flash image (second-stage bootloader area), which is never executed
+    // by the emulator, so we stamp our tables there.
+    void setupBootRom() {
+        memory->write8(0x10000010, 'M'); // ROM magic checked by some SDK code
+        memory->write8(0x10000011, 'U');
+        memory->write8(0x10000012, 0x01);
+        memory->write16(0x10000014, uint16_t(kRomFuncTable));
+        memory->write16(0x10000016, uint16_t(kRomDataTable));
+        memory->write16(0x10000018, uint16_t(kRomLookupStub | 1));
+        uint32_t addr = 0x10000000 + kRomFuncTable;
+        for (uint32_t i = 0; i < kRomFnCount; ++i) {
+            memory->write16(addr, kRomFns[i].code);
+            memory->write16(addr + 2, uint16_t((kRomStubBase + 4u * i) | 1u));
+            addr += 4;
+        }
+        memory->write16(addr, 0); // end of table
+        memory->write16(0x10000000 + kRomDataTable, 0); // empty data table
+    }
+
+    // Implements one boot ROM function. AAPCS arguments in r0-r3, result in r0.
+    void executeRomFunction(uint32_t index, Cpu::Registers& regs, uint32_t lr) {
+        switch (index) {
+            case 0: // memcpy44 (may assume 4-byte alignment)
+            case 2: { // memcpy
+                uint32_t dst = regs.r[0], src = regs.r[1], n = regs.r[2];
+                for (uint32_t i = 0; i < n; ++i) {
+                    memory->write8(dst + i, memory->read8(src + i));
+                }
+                regs.r[0] = dst;
+                break;
+            }
+            case 1: // clz32
+                regs.r[0] = regs.r[0] ? __builtin_clz(regs.r[0]) : 32u;
+                break;
+            case 3: // memset
+            case 6: { // memset4
+                uint32_t s = regs.r[0];
+                uint8_t c = uint8_t(regs.r[1]);
+                uint32_t n = regs.r[2];
+                for (uint32_t i = 0; i < n; ++i) memory->write8(s + i, c);
+                regs.r[0] = s;
+                break;
+            }
+            case 4: // popcount32
+                regs.r[0] = __builtin_popcount(regs.r[0]);
+                break;
+            case 5: { // reverse32
+                uint32_t x = regs.r[0];
+                x = ((x & 0x55555555u) << 1) | ((x >> 1) & 0x55555555u);
+                x = ((x & 0x33333333u) << 2) | ((x >> 2) & 0x33333333u);
+                x = ((x & 0x0F0F0F0Fu) << 4) | ((x >> 4) & 0x0F0F0F0Fu);
+                x = ((x & 0x00FF00FFu) << 8) | ((x >> 8) & 0x00FF00FFu);
+                regs.r[0] = (x << 16) | (x >> 16);
+                break;
+            }
+            case 7: // ctz32
+                regs.r[0] = regs.r[0] ? __builtin_ctz(regs.r[0]) : 32u;
+                break;
+            default:
+                // reset_usb_boot and the flash/XIP functions are no-ops here
+                // (flash is always in XIP mode); return success.
+                regs.r[0] = 0;
+                break;
+        }
+        regs.r[15] = lr;
+    }
+
     // SIO hardware divider state
     uint32_t sioDividend = 0x6; // Bits 1 and 2 set = hardware divider available + present (checked by Pico SDK __aeabi_uidiv wrapper)
     uint32_t sioDivisor = 1; // Default to 1 to avoid divide by zero
@@ -767,206 +869,32 @@ public:
                 }
             });
 
-            // Set up PC callback to handle bootrom trampoline at 0x10001e20
-            // The bootrom function table at 0x10000014 is patched to point to our trampoline at 0x10001e21.
-            // rom_funcs_lookup will read the table and return the trampoline address in R0.
-            // The firmware will then BLX R0 to call the trampoline, triggering our callback at 0x10001e20.
-            // We implement the bootrom functions and RETURN TO CALLER (LR) so the CPU runs the real startup code.
-            auto* cpuPtr = cpu.get();
-            auto* memPtr = memory.get();
-            cpu->setPcCallback([cpuPtr, memPtr](uint32_t pc, Cpu::Registers& regs) -> bool {
-                // Handle bootrom trampoline at 0x10001e20 (and flash alias 0x00001e20)
-                if (pc == 0x10001e20 || pc == 0x00001e20) {
-                    // Bootrom trampoline - used for ALL bootrom functions
-                    uint32_t funcIndex = regs.r[0];
-                    uint32_t lr = regs.r[14] & ~1u;
+            // Set up PC callback for the emulated boot ROM (see setupBootRom()).
+            // The lookup stub and the per-function stubs are never executed as
+            // code - they are intercepted here on arrival and implemented in
+            // executeRomFunction().
+            cpu->setPcCallback([this](uint32_t pc, Cpu::Registers& regs) -> bool {
+                const uint32_t p = pc & ~1u;
+                const uint32_t romBase = (p >= 0x10000000u) ? 0x10000000u : 0x00000000u;
+                const uint32_t lr = (regs.r[14] & ~1u) | 1u;
 
-                    // Known bootrom function indices (from Pico SDK bootrom table):
-                    // 0x00: memcpy(dest, src, n) -> R1=dest, R2=src, R3=n
-                    // 0x01: memset(s, c, n) -> R1=s, R2=c, R3=n
-                    // 0x02: memmove(dest, src, n) -> R1=dest, R2=src, R3=n
-                    // 0x03: memcmp(s1, s2, n) -> R1=s1, R2=s2, R3=n
-                    // 0x04: strlen(s) -> R1=s
-                    // ...
-                    // 0x16: clock_get_hz(clock_index) -> R1=clock_index
-                    // 0x17: clock_get_hz (alternate)
-                    // 0x18: clock_configure
-                    // 0x19: clock_set_reported_hz
-                    // 0x1A: clock_get_report_hz
-                    // 0x2B: ____aeabi_idiv0 (divide by zero) - index 43
-                    // 0x2C: ____aeabi_idiv
-
-                    // Handle memcpy (index 0x00 = 0)
-                    // void *memcpy(void *dest, const void *src, size_t n)
-                    // Args: R1=dest, R2=src, R3=n
-                    if (funcIndex == 0x00) {
-                        uint32_t dest = regs.r[1];
-                        uint32_t src = regs.r[2];
-                        uint32_t n = regs.r[3];
-                        // Simple byte-by-byte copy
-                        for (uint32_t i = 0; i < n; ++i) {
-                            uint8_t byte = memPtr->read8(src + i);
-                            memPtr->write8(dest + i, byte);
+                // rom_table_lookup(table=r0, code=r1) -> function pointer in r0
+                if (p == romBase + kRomLookupStub) {
+                    const uint32_t code = regs.r[1] & 0xFFFFu;
+                    regs.r[0] = 0;
+                    for (uint32_t i = 0; i < kRomFnCount; ++i) {
+                        if (kRomFns[i].code == code) {
+                            regs.r[0] = (kRomStubBase + 4u * i) | 1u;
+                            break;
                         }
-                        regs.r[0] = dest; // Return dest in R0
-                        regs.r[15] = lr | 1; // Return to caller
-                        return true;
                     }
+                    regs.r[15] = lr;
+                    return true;
+                }
 
-                    // Handle memset (index 0x01 = 1)
-                    // void *memset(void *s, int c, size_t n)
-                    // Args: R1=s, R2=c, R3=n
-                    if (funcIndex == 0x01) {
-                        uint32_t s = regs.r[1];
-                        uint32_t c = regs.r[2] & 0xFF;
-                        uint32_t n = regs.r[3];
-                        for (uint32_t i = 0; i < n; ++i) {
-                            memPtr->write8(s + i, static_cast<uint8_t>(c));
-                        }
-                        regs.r[0] = s; // Return s in R0
-                        regs.r[15] = lr | 1;
-                        return true;
-                    }
-
-                    // Handle memmove (index 0x02 = 2)
-                    // void *memmove(void *dest, const void *src, size_t n)
-                    // Args: R1=dest, R2=src, R3=n
-                    if (funcIndex == 0x02) {
-                        uint32_t dest = regs.r[1];
-                        uint32_t src = regs.r[2];
-                        uint32_t n = regs.r[3];
-                        // Use temporary buffer for overlapping regions
-                        std::vector<uint8_t> temp(n);
-                        for (uint32_t i = 0; i < n; ++i) {
-                            temp[i] = memPtr->read8(src + i);
-                        }
-                        for (uint32_t i = 0; i < n; ++i) {
-                            memPtr->write8(dest + i, temp[i]);
-                        }
-                        regs.r[0] = dest;
-                        regs.r[15] = lr | 1;
-                        return true;
-                    }
-
-                    // Handle memcmp (index 0x03 = 3)
-                    // int memcmp(const void *s1, const void *s2, size_t n)
-                    // Args: R1=s1, R2=s2, R3=n
-                    if (funcIndex == 0x03) {
-                        uint32_t s1 = regs.r[1];
-                        uint32_t s2 = regs.r[2];
-                        uint32_t n = regs.r[3];
-                        int result = 0;
-                        for (uint32_t i = 0; i < n; ++i) {
-                            uint8_t b1 = memPtr->read8(s1 + i);
-                            uint8_t b2 = memPtr->read8(s2 + i);
-                            if (b1 != b2) {
-                                result = (b1 > b2) ? 1 : -1;
-                                break;
-                            }
-                        }
-                        regs.r[0] = static_cast<uint32_t>(result);
-                        regs.r[15] = lr | 1;
-                        return true;
-                    }
-
-                    // Handle strlen (index 0x04 = 4)
-                    // size_t strlen(const char *s)
-                    // Args: R1=s
-                    if (funcIndex == 0x04) {
-                        uint32_t s = regs.r[1];
-                        uint32_t len = 0;
-                        while (true) {
-                            uint8_t byte = memPtr->read8(s + len);
-                            if (byte == 0) {
-                                break;
-                            }
-                            ++len;
-                        }
-                        regs.r[0] = len;
-                        regs.r[15] = lr | 1;
-                        return true;
-                    }
-
-                    // Handle clock_get_hz (index 0x16 = 22)
-                    // Args: R1=clock_index
-                    if (funcIndex == 0x16 || funcIndex == 0x17) {
-                        uint32_t clockIndex = regs.r[1];
-                        static const uint32_t clockFreqs[6] = {
-                            12000000,   // clk_ref = 12 MHz (XOSC)
-                            125000000,  // clk_sys = 125 MHz (PLL)
-                            125000000,  // clk_peri = 125 MHz
-                            48000000,   // clk_usb = 48 MHz
-                            48000000,   // clk_adc = 48 MHz
-                            46875       // clk_rtc = 46875 Hz
-                        };
-                        if (clockIndex < 6) {
-                            regs.r[0] = clockFreqs[clockIndex];
-                        } else {
-                            regs.r[0] = 0;
-                        }
-                        // Return to caller (LR)
-                        regs.r[15] = lr | 1; // Set PC to LR with Thumb bit
-                        return true;
-                    }
-
-                    // Handle divide-by-zero (____aeabi_idiv0, index 0x2B = 43)
-                    if (funcIndex == 0x2B) {
-                        if (cpuPtr) cpuPtr->stop();
-                        return true;
-                    }
-
-                    // Handle clock_configure (index 0x18 = 24)
-                    // bool clock_configure(uint clock_index, uint32_t src, uint32_t div, uint32_t freq)
-                    // Args: R1=clock_index, R2=src, R3=div, R4=freq (but R4 not accessible here, assume on stack)
-                    if (funcIndex == 0x18) {
-                        // For our emulation, just return success (true/1 in R0)
-                        regs.r[0] = 1;
-                        regs.r[15] = lr | 1; // Return to caller - let startup code continue
-                        return true;
-                    }
-
-                    // Handle clock_set_reported_hz (index 0x19 = 25)
-                    // void clock_set_reported_hz(uint clock_index, uint32_t freq)
-                    // Args: R1=clock_index, R2=freq
-                    if (funcIndex == 0x19) {
-                        regs.r[0] = 0; // void return
-                        regs.r[15] = lr | 1;
-                        return true;
-                    }
-
-                    // Handle clock_get_reported_hz (index 0x1A = 26)
-                    // uint32_t clock_get_reported_hz(uint clock_index)
-                    // Args: R1=clock_index
-                    if (funcIndex == 0x1A) {
-                        uint32_t clockIndex = regs.r[1];
-                        static const uint32_t clockFreqs[6] = {
-                            12000000,   // clk_ref = 12 MHz (XOSC)
-                            125000000,  // clk_sys = 125 MHz (PLL)
-                            125000000,  // clk_peri = 125 MHz
-                            48000000,   // clk_usb = 48 MHz
-                            48000000,   // clk_adc = 48 MHz
-                            46875       // clk_rtc = 46875 Hz
-                        };
-                        if (clockIndex < 6) {
-                            regs.r[0] = clockFreqs[clockIndex];
-                        } else {
-                            regs.r[0] = 0;
-                        }
-                        regs.r[15] = lr | 1;
-                        return true;
-                    }
-
-                    // Handle clock_gpio_init (index 0x1B = 27) - might be called for GPCLK
-                    if (funcIndex == 0x1B) {
-                        regs.r[0] = 0;
-                        regs.r[15] = lr | 1;
-                        return true;
-                    }
-
-                    // For unhandled bootrom functions, return to caller (LR) with success=0
-                    // This prevents the trampoline from executing and jumping to invalid bootrom addresses
-                    regs.r[0] = 0; // Return 0/null
-                    regs.r[15] = lr | 1; // Return to caller
+                // ROM function stubs: AAPCS arguments in r0-r3, return via LR
+                if (p >= romBase + kRomStubBase && p < romBase + kRomStubBase + 4u * kRomFnCount) {
+                    executeRomFunction((p - romBase - kRomStubBase) / 4u, regs, lr);
                     return true;
                 }
                 return false;
@@ -2031,6 +1959,10 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     if (elfInfo.isThumb) {
         entryPoint |= 1; // Ensure Thumb bit
     }
+
+    // Install the emulated boot ROM (root pointers + function table) so the
+    // SDK's rom_func_lookup() calls resolve instead of jumping into stage2 bytes
+    m_impl->setupBootRom();
 
     // Reset CPU (loads vector table for SP from address 0/4 via flash alias)
     m_impl->cpu->reset();
