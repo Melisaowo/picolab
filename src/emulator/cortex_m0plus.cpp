@@ -627,18 +627,51 @@ private:
             case 0x1: // EOR
                 result = val1 ^ val2;
                 break;
-            case 0x2: // LSL
-                result = val1 << (val2 & 0xFF);
-                carry = (val2 <= 32 && val2 > 0) ? (val1 >> (32 - (val2 & 0xFF))) & 1 : false;
+            case 0x2: { // LSL (register)
+                uint32_t amount = val2 & 0xFF;
+                if (amount == 0) {
+                    m_state.regs.r[rd] = val1; // shift by 0: result and flags unchanged
+                    return;
+                }
+                if (amount <= 32) {
+                    result = (amount == 32) ? 0u : (val1 << amount);
+                    carry = ((val1 >> (32 - amount)) & 1) != 0;
+                } else {
+                    result = 0;
+                    carry = false;
+                }
                 break;
-            case 0x3: // LSR
-                result = val1 >> (val2 & 0xFF);
-                carry = (val2 <= 32 && val2 > 0) ? (val1 >> ((val2 & 0xFF) - 1)) & 1 : false;
+            }
+            case 0x3: { // LSR (register)
+                uint32_t amount = val2 & 0xFF;
+                if (amount == 0) {
+                    m_state.regs.r[rd] = val1;
+                    return;
+                }
+                if (amount <= 32) {
+                    result = (amount == 32) ? 0u : (val1 >> amount);
+                    carry = ((val1 >> (amount - 1)) & 1) != 0;
+                } else {
+                    result = 0;
+                    carry = false;
+                }
                 break;
-            case 0x4: // ASR
-                result = static_cast<int32_t>(val1) >> (val2 & 0xFF);
-                carry = (val2 <= 32 && val2 > 0) ? (val1 >> ((val2 & 0xFF) - 1)) & 1 : (val1 >> 31) & 1;
+            }
+            case 0x4: { // ASR (register)
+                uint32_t amount = val2 & 0xFF;
+                if (amount == 0) {
+                    m_state.regs.r[rd] = val1;
+                    return;
+                }
+                if (amount <= 32) {
+                    result = uint32_t(int32_t(val1) >> ((amount == 32) ? 31 : amount));
+                    carry = ((val1 >> (amount - 1)) & 1) != 0;
+                } else {
+                    result = (val1 & 0x80000000u) ? 0xFFFFFFFFu : 0u;
+                    carry = (val1 & 0x80000000u) != 0;
+                }
                 break;
+            }
             case 0x5: // ADC
             {
                 bool c = m_state.regs.xpsr & (1 << 29);
@@ -659,17 +692,31 @@ private:
                 m_state.regs.r[rd] = result;
                 return;
             }
-            case 0x7: // ROR
-                result = (val1 >> (val2 & 0x1F)) | (val1 << (32 - (val2 & 0x1F)));
-                carry = (val2 > 0) ? (val1 >> ((val2 - 1) & 0x1F)) & 1 : false;
+            case 0x7: { // ROR (register)
+                uint32_t amount = val2 & 0xFF;
+                if (amount == 0) {
+                    m_state.regs.r[rd] = val1;
+                    return;
+                }
+                uint32_t n = amount % 32;
+                if (n == 0) {
+                    result = val1;
+                    carry = (val1 & 0x80000000u) != 0;
+                } else {
+                    result = (val1 >> n) | (val1 << (32 - n));
+                    carry = ((val1 >> (n - 1)) & 1) != 0;
+                }
                 break;
-            case 0x8: // TST
+            }
+            case 0x8: { // TST - sets N/Z only, carry preserved
                 result = val1 & val2;
-                updateFlags(result, carry);
+                bool oldCarry = m_state.regs.xpsr & (1u << 29);
+                updateFlags(result, oldCarry);
                 return; // TST doesn't write result
+            }
             case 0x9: // NEG
                 result = 0 - val2;
-                updateFlags(result, val2 != 0);
+                carry = (val2 == 0); // carry = NOT borrow
                 break;
             case 0xA: { // CMP
                 result = val1 - val2;
@@ -689,7 +736,6 @@ private:
                 break;
             case 0xE: // BIC
                 result = val1 & ~val2;
-                qCWarning(emulatorLog) << "BIC: rd=" << rd << " rm=" << rm << " val1=0x" << QString::number(val1, 16) << " val2=0x" << QString::number(val2, 16) << " result=0x" << QString::number(result, 16) << " PC=0x" << QString::number(m_state.regs.r[15] & ~1, 16);
                 break;
             case 0xF: // MVN
                 result = ~val2;
@@ -717,7 +763,6 @@ private:
                 updateFlags(m_state.regs.r[rd] - m_state.regs.r[rm], m_state.regs.r[rd] < m_state.regs.r[rm]);
                 break;
             case 2: // MOV
-                qCWarning(emulatorLog) << "MOV reg: rd=" << rd << " rm=" << rm << " value=0x" << QString::number(m_state.regs.r[rm], 16) << " PC=0x" << QString::number(m_state.regs.r[15] & ~1, 16);
                 // MOV with PC as destination acts as branch (like BX)
                 if (rd == 15) {
                     m_state.regs.r[15] = m_state.regs.r[rm] & ~1;
@@ -757,15 +802,6 @@ private:
                 << " addr=0x" << QString::number(addr, 16)
                 << " Rn=R" << rn << " val=0x" << QString::number(m_state.regs.r[rn], 16)
                 << " imm5=" << imm5 << " size=" << size << " isLoad=" << isLoad;
-        }
-
-        if (addr >= 0x4000E000 && addr < 0x4000F000 && !isLoad) {
-            qCWarning(emulatorLog) << "STR PLL_SYS: PC=0x" << QString::number(m_state.regs.r[15] & ~1, 16)
-                << " addr=0x" << QString::number(addr, 16) << " val=0x" << QString::number(m_state.regs.r[rd], 16);
-        }
-        if (addr >= 0x4000F000 && addr < 0x40010000 && !isLoad) {
-            qCWarning(emulatorLog) << "STR PLL_USB: PC=0x" << QString::number(m_state.regs.r[15] & ~1, 16)
-                << " addr=0x" << QString::number(addr, 16) << " val=0x" << QString::number(m_state.regs.r[rd], 16);
         }
 
         if (isLoad) {
@@ -1064,23 +1100,15 @@ private:
             uint32_t addr = m_state.regs.r[13] - 4 * count;
             m_state.regs.r[13] = addr;
 
-            for (int i = 7; i >= 0; --i) {
+            // Ascending register order: lowest register at the lowest address
+            for (int i = 0; i < 8; ++i) {
                 if (regs & (1 << i)) {
                     m_memory->write32(addr, m_state.regs.r[i]);
-                    if (traceThis) {
-                        qCDebug(emulatorLog) << "  PUSH r" << i << " = 0x" << QString::number(m_state.regs.r[i], 16) << " to 0x" << QString::number(addr, 16);
-                    }
                     addr += 4;
                 }
             }
             if (includeLr) {
                 m_memory->write32(addr, m_state.regs.r[14]);
-                if (traceThis) {
-                    qCDebug(emulatorLog) << "  PUSH LR = 0x" << QString::number(m_state.regs.r[14], 16) << " to 0x" << QString::number(addr, 16);
-                }
-            }
-            if (traceThis) {
-                qCDebug(emulatorLog) << "  PUSH: SP after=0x" << QString::number(m_state.regs.r[13], 16);
             }
         }
     }
