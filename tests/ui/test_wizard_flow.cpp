@@ -5,6 +5,7 @@
 #include <QWizard>
 
 #include "projectwizard.h"
+#include "mainwindow.h"
 #include "config.h"
 #include "logger.h"
 #include "paths.h"
@@ -56,6 +57,31 @@ private slots:
             wizard.back();
             QCOMPARE(wizard.currentId(), int(ProjectWizard::Page_BoardSelection));
         }
+    }
+    void projectOpenSurvivesWelcomeSwap() {
+        // Regression: opening the first project swapped the central widget
+        // (welcome view <-> editor tabs) and crashed on a destroyed widget.
+        QTemporaryDir projRoot;
+        QVERIFY(projRoot.isValid());
+
+        MainWindow window;
+        window.initialize();
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+        ProjectManager::CreateProjectParams params;
+        params.name = "CrashProbe";
+        params.path = projRoot.path();
+        params.boardType = "pico";
+        Project* project = window.projectManager()->createProjectFromWizard(params);
+        QVERIFY(project != nullptr);
+        QCoreApplication::processEvents();
+        QVERIFY(window.centralWidget() != nullptr);
+
+        // Closing it swaps back to the welcome view - must not touch freed widgets
+        QVERIFY(window.projectManager()->closeProject());
+        QCoreApplication::processEvents();
+        QVERIFY(window.centralWidget() != nullptr);
     }
 };
 

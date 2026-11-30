@@ -3,6 +3,7 @@
 #include <QMainWindow>
 #include <QDockWidget>
 #include <QTabWidget>
+#include <QStackedWidget>
 #include <QToolBar>
 #include <QMenuBar>
 #include <QStatusBar>
@@ -186,6 +187,7 @@ private:
 
     // Central widget (tabbed editors)
     QTabWidget* m_editorTabs = nullptr;
+    QStackedWidget* m_centralStack = nullptr;
 
     // Emulation
     QTimer* m_emulationTimer = nullptr;

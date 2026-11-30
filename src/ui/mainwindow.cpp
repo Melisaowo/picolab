@@ -563,7 +563,12 @@ void MainWindow::setupDockWidgets() {
             this, [this](int index) {
                 updateActions();
             });
-    setCentralWidget(m_editorTabs);
+    // Central container: welcome view and editor tabs swap via a stack.
+    // Never swap them via setCentralWidget - that DELETES the replaced
+    // widget and left a dangling pointer behind (project-open crash).
+    m_centralStack = new QStackedWidget(this);
+    m_centralStack->addWidget(m_editorTabs);
+    setCentralWidget(m_centralStack);
 
     // Project Explorer
     m_projectExplorer = new ProjectExplorer(this);
@@ -627,9 +632,10 @@ void MainWindow::setupDockWidgets() {
     tabifyDockWidget(m_peripheralViewDock, m_debuggerViewDock);
     m_viewMenu->addAction(m_debuggerViewDock->toggleViewAction());
 
-    // Welcome View (as central widget when no project)
+    // Welcome View (shown when no project is open)
     m_welcomeView = new WelcomeView(this);
-    // We'll show it by setting as central widget temporarily
+    m_centralStack->addWidget(m_welcomeView);
+    m_centralStack->setCurrentWidget(m_editorTabs);
 }
 
 void MainWindow::setupStatusBar() {
@@ -1609,14 +1615,10 @@ void MainWindow::onEmulationTick() {
 }
 
 void MainWindow::toggleWelcomeView(bool checked) {
-    if (checked && !m_projectManager->hasProject()) {
-        setCentralWidget(m_welcomeView);
-        m_editorTabs->hide();
-    } else if (!checked || m_projectManager->hasProject()) {
-        setCentralWidget(m_editorTabs);
-        m_editorTabs->show();
-        m_welcomeView->hide();
-    }
+    const bool welcome = checked && !m_projectManager->hasProject();
+    QWidget* target = welcome ? static_cast<QWidget*>(m_welcomeView)
+                              : static_cast<QWidget*>(m_editorTabs);
+    m_centralStack->setCurrentWidget(target);
     m_actions.showWelcomeView->setChecked(checked);
 }
 
