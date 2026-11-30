@@ -183,10 +183,13 @@ public:
         memory->addRegion(peripheralRegion1);
 
 
-        // Peripheral region 2: 0x40014000 - 0x40028000 (80KB)
+        // Peripheral region 2: 0x40015000 - 0x4001C000 and 0x4001D000 - 0x40028000.
+        // Split around the dedicated IO_BANK0 (0x40014000) and PADS_BANK0
+        // mirror (0x4001C000) regions so those register their own handlers
+        // (SimpleMemory rejects overlapping regions).
         Memory::Region peripheralRegion2;
-        peripheralRegion2.start = 0x40014000;
-        peripheralRegion2.size = 0x14000;
+        peripheralRegion2.start = 0x40015000;
+        peripheralRegion2.size = 0x7000; // 0x40015000 - 0x4001C000
         peripheralRegion2.type = Memory::RegionType::Peripheral;
         peripheralRegion2.readable = true;
         peripheralRegion2.writable = true;
@@ -198,6 +201,21 @@ public:
             return handlePeripheralWrite(addr, data, size);
         };
         memory->addRegion(peripheralRegion2);
+
+        Memory::Region peripheralRegion2b;
+        peripheralRegion2b.start = 0x4001D000;
+        peripheralRegion2b.size = 0xB000; // 0x4001D000 - 0x40028000
+        peripheralRegion2b.type = Memory::RegionType::Peripheral;
+        peripheralRegion2b.readable = true;
+        peripheralRegion2b.writable = true;
+        peripheralRegion2b.executable = false;
+        peripheralRegion2b.readCallback = [this](uint32_t addr, uint8_t* data, size_t size) -> bool {
+            return handlePeripheralRead(addr, data, size);
+        };
+        peripheralRegion2b.writeCallback = [this](uint32_t addr, const uint8_t* data, size_t size) -> bool {
+            return handlePeripheralWrite(addr, data, size);
+        };
+        memory->addRegion(peripheralRegion2b);
 
         // I2C0 (0x1000 bytes at 0x40044000)
         Memory::Region i2c0Region;

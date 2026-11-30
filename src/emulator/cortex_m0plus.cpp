@@ -265,6 +265,7 @@ private:
     Memory* m_memory;
     CpuState m_state;
     uint64_t m_cycleCount = 0;
+    bool m_primask = false; // PRIMASK (cpsid/cpsie + MRS/MSR)
     TimerCallback m_timerCallback;
     PcCallback m_pcCallback;
     WriteWatchCallback m_writeWatchCallback;
@@ -281,9 +282,13 @@ private:
         Q_UNUSED(top8);
         Q_UNUSED(top4);
 
-        // Shift (immediate) - 000xx
-        if ((instr & 0xE000) == 0x0000) { // LSL, LSR, ASR
+        // Shift (immediate) - 000 00/01/10 = LSL/LSR/ASR (0x0000-0x17FF)
+        if ((instr & 0xE000) == 0x0000 && (instr & 0x1800) != 0x1800) {
             executeShiftImmediate(instr);
+        }
+        // ADD/SUB register or 3-bit immediate - 00011 (0x1800-0x1FFF)
+        else if ((instr & 0xF800) == 0x1800) {
+            executeAddSub(instr);
         }
         // MOV/CMP/ADD/SUB immediate - 00100 / 00101 / 00110 / 00111 (check specific first)
         else if ((instr & 0xF800) == 0x2000) { // MOVS rd, #imm
@@ -297,10 +302,6 @@ private:
         }
         else if ((instr & 0xF800) == 0x3800) { // SUBS rd, #imm
             executeSubImmediate(instr);
-        }
-        // Add/subtract - 001xx (register)
-        else if ((instr & 0xE000) == 0x2000) { // ADD/SUB register
-            executeAddSub(instr);
         }
         // ALU operations - 010000
         else if ((instr & 0xFC00) == 0x4000) {
@@ -347,6 +348,27 @@ private:
         else if ((instr & 0xFF80) == 0xB000 || (instr & 0xFF80) == 0xB080) {
             executeAddSubSp(instr);
         }
+        // BKPT - 1011 1110 xxxx
+        else if ((instr & 0xFF00) == 0xBE00) {
+            executeBkpt(instr);
+        }
+        // CPS (cpsid/cpsie) - 1011 0110 011x 0010: update PRIMASK
+        else if ((instr & 0xFFE8) == 0xB660) {
+            m_primask = (instr >> 4) & 1;
+        }
+        // Hint space (NOP/YIELD/WFE/WFI/SEV) - 1011 1111 xxxx: no-ops on M0+
+        else if ((instr & 0xFF00) == 0xBF00) {
+            return;
+        }
+        // SVC - 1101 1111 xxxx
+        else if ((instr & 0xFF00) == 0xDF00) {
+            executeSvc(instr);
+        }
+        // UDF (permanently undefined) - 1101 1110 xxxx
+        else if ((instr & 0xFF00) == 0xDE00) {
+            qCWarning(emulatorLog) << "UDF executed at PC:" << QString::number(m_state.regs.r[15] - 2, 16);
+            m_state.halted = true;
+        }
         // Conditional branch - 1101
         else if ((instr & 0xF000) == 0xD000) {
             qCDebug(emulatorLog) << "B.cond: PC=0x" << QString::number(m_state.regs.r[15] - 2, 16) << " instr=0x" << QString::number(instr, 16);
@@ -360,29 +382,6 @@ private:
         // Mask 0xFE00 checks bits 15:9
         else if ((instr & 0xFE00) == 0xB400 || (instr & 0xFE00) == 0xBC00) {
             executePushPop(instr);
-        }
-        // BKPT/SVC - 11011111 / 11011110
-        else if ((instr & 0xFF00) == 0xBE00) { // BKPT
-            executeBkpt(instr);
-        }
-        else if ((instr & 0xFF00) == 0xDF00) { // SVC
-            executeSvc(instr);
-        }
-        // WFE/WFI - 10111111 0010xxxx (0xBF20 for WFE, 0xBF30 for WFI)
-        else if ((instr & 0xFFFF) == 0xBF20) { // WFE - Wait For Event
-            // On Cortex-M0+, WFE acts as NOP when no events are pending
-            qCDebug(emulatorLog) << "WFE: treated as NOP at PC=0x" << QString::number(m_state.regs.r[15] - 2, 16);
-            return;
-        }
-        else if ((instr & 0xFFFF) == 0xBF30) { // WFI - Wait For Interrupt
-            // On Cortex-M0+, WFI acts as NOP when no interrupts are pending
-            qCDebug(emulatorLog) << "WFI: treated as NOP at PC=0x" << QString::number(m_state.regs.r[15] - 2, 16);
-            return;
-        }
-        // NOP (16-bit) - 10111111 00000000 (0xBF00)
-        else if ((instr & 0xFFFF) == 0xBF00) { // NOP - No Operation
-            qCDebug(emulatorLog) << "NOP at PC=0x" << QString::number(m_state.regs.r[15] - 2, 16);
-            return;
         }
         else {
             // Unimplemented instruction
@@ -398,16 +397,16 @@ private:
         // Check for MSR (Move to Special Register) - F380 8800 pattern
         // MSR MSP, Rn: 11110 01110 1000 0000 1000 1000 (F380 8800-880F)
         // MSR PSP, Rn: similar
-        if ((instr1 & 0xFF00) == 0xF300 && (instr2 & 0xFF00) == 0x8800) {
-            // MSR MSP/PSP
-            uint32_t rn = instr2 & 0xF;
+        if ((instr1 & 0xFFF0) == 0xF380 && (instr2 & 0xFF00) == 0x8800) {
+            // MSR <spec_reg>, Rn: Rn is in instr1[3:0], SYSm in instr2[7:0]
+            uint32_t rn = instr1 & 0xF;
+            uint32_t sysm = instr2 & 0xFF;
             uint32_t val = m_state.regs.r[rn];
-            if ((instr1 & 0x00F0) == 0x0000) {
+            if (sysm == 0x08) {
                 // MSP
                 m_state.regs.r[13] = val;
-            } else {
-                // PSP - not used in Cortex-M0+
-                // Just treat as NOP for now
+            } else if (sysm == 0x10) {
+                m_primask = val & 1; // PRIMASK
             }
             return;
         }
@@ -429,6 +428,12 @@ private:
                     break;
                 case 0x06: // EPSR
                     val = m_state.regs.xpsr & 0x07000000; // Thumb state, etc.
+                    break;
+                case 0x08: // MSP
+                    val = m_state.regs.r[13];
+                    break;
+                case 0x10: // PRIMASK
+                    val = m_primask ? 1 : 0;
                     break;
                 default:
                     val = 0;
@@ -492,6 +497,11 @@ private:
             return;
         }
 
+        // DSB/DMB/ISB barriers (F3BF 8Fxx) - no-ops in the emulator
+        if ((instr1 & 0xFFFF) == 0xF3BF && (instr2 & 0xFF00) == 0x8F00) {
+            return;
+        }
+
         // Other 32-bit instructions - treat as unimplemented
         qCWarning(emulatorLog) << "Unimplemented 32-bit instruction:"
                                << QString::number(instr1, 16).toUpper().rightJustified(4, '0') << " "
@@ -506,13 +516,20 @@ private:
         // Bits: [15:11]=op, [10:6]=imm5, [5:3]=Rm, [2:0]=Rd
         uint32_t rd = instr & 0x7;
         uint32_t rm = (instr >> 3) & 0x7;
-        uint32_t shiftType = (instr >> 11) & 0x3; // 0=LSL, 1=LSR, 2=ASR, 3=ROR (not in this format)
+        uint32_t shiftType = (instr >> 11) & 0x3; // 0=LSL, 1=LSR, 2=ASR
         uint32_t imm5 = (instr >> 6) & 0x1F; // shift amount
 
-        // ARM: imm5=0 means shift by 32
+        uint32_t val = m_state.regs.r[rm];
+
+        // LSL with imm5=0 is the MOV Rd, Rm encoding: copy the register,
+        // set N/Z and leave C/V alone. (Only LSR/ASR map imm5=0 to 32.)
+        if (shiftType == 0 && imm5 == 0) {
+            m_state.regs.r[rd] = val;
+            setNZ(val);
+            return;
+        }
         if (imm5 == 0) imm5 = 32;
 
-        uint32_t val = m_state.regs.r[rm];
         uint32_t result = 0;
         bool carry = false;
 
@@ -550,29 +567,24 @@ private:
         }
 
         m_state.regs.r[rd] = result;
-        updateFlags(result, carry);
+        setNZC(result, carry); // shifts set N/Z/C, V unaffected
     }
 
-    // ADD/SUB register/immediate
+    // ADD/SUB register or 3-bit immediate (format 00011)
     void executeAddSub(uint16_t instr) {
         uint32_t rd = instr & 0x7;
         uint32_t rn = (instr >> 3) & 0x7;
-        uint32_t rm = (instr >> 6) & 0x7;
         bool isSub = (instr >> 9) & 1;
         bool imm = (instr >> 10) & 1;
 
-        if (imm) {
-            uint32_t imm3 = (instr >> 6) & 0x7;
-            uint32_t val = m_state.regs.r[rn];
-            uint32_t result = isSub ? val - imm3 : val + imm3;
-            m_state.regs.r[rd] = result;
-            updateFlags(result, isSub ? (val < imm3) : (result < val));
+        uint32_t val1 = m_state.regs.r[rn];
+        uint32_t val2 = imm ? ((instr >> 6) & 0x7) : m_state.regs.r[(instr >> 6) & 0x7];
+        uint32_t result = isSub ? val1 - val2 : val1 + val2;
+        m_state.regs.r[rd] = result;
+        if (isSub) {
+            subFlags(val1, val2, result, val1 >= val2); // C = NOT borrow
         } else {
-            uint32_t val1 = m_state.regs.r[rn];
-            uint32_t val2 = m_state.regs.r[rm];
-            uint32_t result = isSub ? val1 - val2 : val1 + val2;
-            m_state.regs.r[rd] = result;
-            updateFlags(result, isSub ? (val1 < val2) : (result < val1));
+            addFlags(val1, val2, result, result < val1);
         }
     }
 
@@ -580,15 +592,14 @@ private:
         uint32_t rd = (instr >> 8) & 0x7;
         uint32_t imm8 = instr & 0xFF;
         m_state.regs.r[rd] = imm8;
-        updateFlags(imm8, false);
+        setNZ(imm8); // MOVS sets N/Z only, C/V unaffected
     }
 
     void executeCmpImmediate(uint16_t instr) {
         uint32_t rn = (instr >> 8) & 0x7;
         uint32_t imm8 = instr & 0xFF;
         uint32_t val = m_state.regs.r[rn];
-        bool carry = (val >= imm8);
-        updateFlags(val - imm8, carry);
+        subFlags(val, imm8, val - imm8, val >= imm8); // C = NOT borrow
     }
 
     void executeAddImmediate(uint16_t instr) {
@@ -597,7 +608,7 @@ private:
         uint32_t val = m_state.regs.r[rd];
         uint32_t result = val + imm8;
         m_state.regs.r[rd] = result;
-        updateFlags(result, result < val);
+        addFlags(val, imm8, result, result < val);
     }
 
     void executeSubImmediate(uint16_t instr) {
@@ -606,7 +617,7 @@ private:
         uint32_t val = m_state.regs.r[rd];
         uint32_t result = val - imm8;
         m_state.regs.r[rd] = result;
-        updateFlags(result, val < imm8);
+        subFlags(val, imm8, result, val >= imm8); // C = NOT borrow
     }
 
     // ALU operations
@@ -617,88 +628,85 @@ private:
 
         uint32_t val1 = m_state.regs.r[rd];
         uint32_t val2 = m_state.regs.r[rm];
-        uint32_t result = 0;
-        bool carry = false;
 
         switch (op) {
-            case 0x0: // AND
-                result = val1 & val2;
-                break;
-            case 0x1: // EOR
-                result = val1 ^ val2;
-                break;
-            case 0x2: { // LSL (register)
+            case 0x0: // ANDS - N/Z only
+                val1 &= val2;
+                m_state.regs.r[rd] = val1;
+                setNZ(val1);
+                return;
+            case 0x1: // EORS - N/Z only
+                val1 ^= val2;
+                m_state.regs.r[rd] = val1;
+                setNZ(val1);
+                return;
+            case 0x2: { // LSL (register) - N/Z/C, V unaffected
                 uint32_t amount = val2 & 0xFF;
-                if (amount == 0) {
-                    m_state.regs.r[rd] = val1; // shift by 0: result and flags unchanged
-                    return;
-                }
+                if (amount == 0) return; // shift by 0: result and flags unchanged
+                uint32_t result = 0;
+                bool carry = false;
                 if (amount <= 32) {
                     result = (amount == 32) ? 0u : (val1 << amount);
-                    carry = ((val1 >> (32 - amount)) & 1) != 0;
-                } else {
-                    result = 0;
-                    carry = false;
+                    carry = ((val1 >> ((32 - amount) & 31)) & 1) != 0;
                 }
-                break;
+                m_state.regs.r[rd] = result;
+                setNZC(result, carry);
+                return;
             }
             case 0x3: { // LSR (register)
                 uint32_t amount = val2 & 0xFF;
-                if (amount == 0) {
-                    m_state.regs.r[rd] = val1;
-                    return;
-                }
+                if (amount == 0) return;
+                uint32_t result = 0;
+                bool carry = false;
                 if (amount <= 32) {
                     result = (amount == 32) ? 0u : (val1 >> amount);
-                    carry = ((val1 >> (amount - 1)) & 1) != 0;
-                } else {
-                    result = 0;
-                    carry = false;
+                    carry = ((val1 >> ((amount - 1) & 31)) & 1) != 0;
                 }
-                break;
+                m_state.regs.r[rd] = result;
+                setNZC(result, carry);
+                return;
             }
             case 0x4: { // ASR (register)
                 uint32_t amount = val2 & 0xFF;
-                if (amount == 0) {
-                    m_state.regs.r[rd] = val1;
-                    return;
-                }
+                if (amount == 0) return;
+                uint32_t result;
+                bool carry;
                 if (amount <= 32) {
                     result = uint32_t(int32_t(val1) >> ((amount == 32) ? 31 : amount));
-                    carry = ((val1 >> (amount - 1)) & 1) != 0;
+                    carry = ((val1 >> ((amount - 1) & 31)) & 1) != 0;
                 } else {
                     result = (val1 & 0x80000000u) ? 0xFFFFFFFFu : 0u;
                     carry = (val1 & 0x80000000u) != 0;
                 }
-                break;
-            }
-            case 0x5: // ADC
-            {
-                bool c = m_state.regs.xpsr & (1 << 29);
-                uint64_t sum = static_cast<uint64_t>(val1) + val2 + c;
-                result = static_cast<uint32_t>(sum);
-                carry = (sum >> 32) & 1;
-                updateFlagsAdd(val1, val2 + c, result);
                 m_state.regs.r[rd] = result;
+                setNZC(result, carry);
                 return;
             }
-            case 0x6: // SBC
+            case 0x5: // ADCS
             {
-                bool c = m_state.regs.xpsr & (1 << 29);
-                int64_t diff = static_cast<int64_t>(val1) - static_cast<int64_t>(val2) - (c ? 0 : 1);
-                result = static_cast<uint32_t>(diff);
-                carry = (diff >> 32) & 1;
-                updateFlagsSub(val1, val2 + (c ? 0 : 1), result);
+                bool c = m_state.regs.xpsr & (1u << 29);
+                uint64_t sum = static_cast<uint64_t>(val1) + val2 + (c ? 1 : 0);
+                uint32_t result = static_cast<uint32_t>(sum);
                 m_state.regs.r[rd] = result;
+                addFlags(val1, val2, result, (sum >> 32) != 0);
+                return;
+            }
+            case 0x6: // SBCS - C = NOT borrow
+            {
+                bool c = m_state.regs.xpsr & (1u << 29);
+                uint64_t borrow = c ? 0 : 1;
+                uint32_t result = val1 - val2 - static_cast<uint32_t>(borrow);
+                m_state.regs.r[rd] = result;
+                subFlags(val1, val2, result,
+                         static_cast<uint64_t>(val1) >= static_cast<uint64_t>(val2) + borrow);
                 return;
             }
             case 0x7: { // ROR (register)
                 uint32_t amount = val2 & 0xFF;
-                if (amount == 0) {
-                    m_state.regs.r[rd] = val1;
-                    return;
-                }
+                if (amount == 0) return;
                 uint32_t n = amount % 32;
+                uint32_t result;
+                bool carry;
                 if (n == 0) {
                     result = val1;
                     carry = (val1 & 0x80000000u) != 0;
@@ -706,45 +714,47 @@ private:
                     result = (val1 >> n) | (val1 << (32 - n));
                     carry = ((val1 >> (n - 1)) & 1) != 0;
                 }
-                break;
+                m_state.regs.r[rd] = result;
+                setNZC(result, carry);
+                return;
             }
-            case 0x8: { // TST - sets N/Z only, carry preserved
-                result = val1 & val2;
-                bool oldCarry = m_state.regs.xpsr & (1u << 29);
-                updateFlags(result, oldCarry);
-                return; // TST doesn't write result
+            case 0x8: // TST - N/Z only, C/V preserved
+                setNZ(val1 & val2);
+                return;
+            case 0x9: { // NEGS - full flags, C = NOT borrow
+                uint32_t result = 0u - val2;
+                m_state.regs.r[rd] = result;
+                subFlags(0, val2, result, val2 == 0);
+                return;
             }
-            case 0x9: // NEG
-                result = 0 - val2;
-                carry = (val2 == 0); // carry = NOT borrow
-                break;
-            case 0xA: { // CMP
-                result = val1 - val2;
-                bool carryFlag = (val1 >= val2);
-                updateFlags(result, carryFlag);
-                return; // CMP doesn't write result
+            case 0xA: // CMP - full flags, C = NOT borrow
+                subFlags(val1, val2, val1 - val2, val1 >= val2);
+                return;
+            case 0xB: { // CMN - full flags
+                uint32_t result = val1 + val2;
+                addFlags(val1, val2, result, result < val1);
+                return;
             }
-            case 0xB: // CMN
-                result = val1 + val2;
-                updateFlags(result, result < val1);
-                return; // CMN doesn't write result
-            case 0xC: // ORR
-                result = val1 | val2;
-                break;
-            case 0xD: // MUL
-                result = val1 * val2;
-                break;
-            case 0xE: // BIC
-                result = val1 & ~val2;
-                break;
-            case 0xF: // MVN
-                result = ~val2;
-                break;
-        }
-
-        if (op != 0x8 && op != 0xA && op != 0xB) { // Not TST/CMP/CMN
-            m_state.regs.r[rd] = result;
-            updateFlags(result, carry);
+            case 0xC: // ORRS - N/Z only
+                val1 |= val2;
+                m_state.regs.r[rd] = val1;
+                setNZ(val1);
+                return;
+            case 0xD: // MULS - N/Z only, C/V unaffected
+                val1 *= val2;
+                m_state.regs.r[rd] = val1;
+                setNZ(val1);
+                return;
+            case 0xE: // BICS - N/Z only
+                val1 &= ~val2;
+                m_state.regs.r[rd] = val1;
+                setNZ(val1);
+                return;
+            case 0xF: // MVNS - N/Z only
+                val1 = ~val2;
+                m_state.regs.r[rd] = val1;
+                setNZ(val1);
+                return;
         }
     }
 
@@ -753,15 +763,18 @@ private:
         uint32_t rd = (instr & 0x7) | ((instr >> 4) & 0x8);
         uint32_t rm = (instr >> 3) & 0xF;
         uint32_t op = (instr >> 8) & 0x3;
-        uint32_t h = (instr >> 6) & 0x1; // H bit for BLX
+        uint32_t h = (instr >> 7) & 0x1; // H bit: 0=BX, 1=BLX (register)
 
         switch (op) {
-            case 0: // ADD
+            case 0: // ADD (no flags)
                 m_state.regs.r[rd] += m_state.regs.r[rm];
                 break;
-            case 1: // CMP
-                updateFlags(m_state.regs.r[rd] - m_state.regs.r[rm], m_state.regs.r[rd] < m_state.regs.r[rm]);
+            case 1: { // CMP - full flags, C = NOT borrow
+                uint32_t a = m_state.regs.r[rd];
+                uint32_t b = m_state.regs.r[rm];
+                subFlags(a, b, a - b, a >= b);
                 break;
+            }
             case 2: // MOV
                 // MOV with PC as destination acts as branch (like BX)
                 if (rd == 15) {
@@ -773,14 +786,17 @@ private:
                     m_state.regs.r[rd] = m_state.regs.r[rm];
                 }
                 break;
-            case 3: // BX (16-bit only on Cortex-M0+; BLX is 32-bit)
-                // Ignore H bit for 16-bit - both h=0 and h=1 are BX on Cortex-M0+
-                qCDebug(emulatorLog) << "BX: Rm=" << rm << " value=" << QString::number(m_state.regs.r[rm], 16) << " from PC=" << QString::number(m_state.regs.r[15] - 2, 16);
-                m_state.regs.r[15] = m_state.regs.r[rm] & ~1;
-                if (m_state.regs.r[rm] & 1) {
-                    m_state.thumbState = true;
+            case 3: { // BX (H=0) / BLX (H=1)
+                uint32_t target = m_state.regs.r[rm];
+                if (h) {
+                    // BLX: LR = return address (next instruction) | 1
+                    m_state.regs.r[14] = m_state.regs.r[15] | 1;
                 }
+                qCDebug(emulatorLog) << (h ? "BLX" : "BX") << ": Rm=" << rm << " value=" << QString::number(target, 16) << " from PC=" << QString::number(m_state.regs.r[15] - 2, 16);
+                m_state.regs.r[15] = target & ~1u;
+                m_state.thumbState = true;
                 return;
+            }
         }
     }
 
@@ -1160,28 +1176,33 @@ private:
         qCWarning(emulatorLog) << "SVC executed at PC:" << QString::number(m_state.regs.r[15] - 2, 16);
     }
 
-    void updateFlags(uint32_t result, bool carry) {
-        m_state.regs.xpsr &= ~(0xF << 28); // Clear N,Z,C,V
-        if (static_cast<int32_t>(result) < 0) m_state.regs.xpsr |= (1 << 31); // N
-        if (result == 0) m_state.regs.xpsr |= (1 << 30); // Z
-        if (carry) m_state.regs.xpsr |= (1 << 29); // C
-        // V not updated for simple ops
+    // APSR flag helpers. Layout: N=31, Z=30, C=29, V=28.
+    // MOVS/MULS/logical ops set N/Z only; shifts set N/Z/C and leave V;
+    // arithmetic sets all four.
+    void setNZ(uint32_t result) {
+        m_state.regs.xpsr &= ~0xC0000000u;
+        if (static_cast<int32_t>(result) < 0) m_state.regs.xpsr |= (1u << 31); // N
+        if (result == 0) m_state.regs.xpsr |= (1u << 30); // Z
     }
 
-    void updateFlagsAdd(uint32_t a, uint32_t b, uint32_t result) {
-        m_state.regs.xpsr &= ~(0xF << 28);
-        if (static_cast<int32_t>(result) < 0) m_state.regs.xpsr |= (1 << 31);
-        if (result == 0) m_state.regs.xpsr |= (1 << 30);
-        if (result < a) m_state.regs.xpsr |= (1 << 29);
-        if (((a ^ b) & (a ^ result)) & 0x80000000) m_state.regs.xpsr |= (1 << 28);
+    void setNZC(uint32_t result, bool carry) {
+        setNZ(result);
+        if (carry) m_state.regs.xpsr |= (1u << 29);
+        else m_state.regs.xpsr &= ~(1u << 29);
     }
 
-    void updateFlagsSub(uint32_t a, uint32_t b, uint32_t result) {
-        m_state.regs.xpsr &= ~(0xF << 28);
-        if (static_cast<int32_t>(result) < 0) m_state.regs.xpsr |= (1 << 31);
-        if (result == 0) m_state.regs.xpsr |= (1 << 30);
-        if (a < b) m_state.regs.xpsr |= (1 << 29);
-        if (((a ^ b) & (a ^ result)) & 0x80000000) m_state.regs.xpsr |= (1 << 28);
+    // ADD/CMN/ADC flags: C = carry out, V = signed overflow
+    void addFlags(uint32_t a, uint32_t b, uint32_t result, bool carryOut) {
+        setNZC(result, carryOut);
+        if (((a ^ result) & (b ^ result) & 0x80000000u) != 0) m_state.regs.xpsr |= (1u << 28);
+        else m_state.regs.xpsr &= ~(1u << 28);
+    }
+
+    // SUB/CMP/SBC/NEG flags: carryOut = NOT borrow (1 = no borrow), V = signed overflow
+    void subFlags(uint32_t a, uint32_t b, uint32_t result, bool carryOut) {
+        setNZC(result, carryOut);
+        if (((a ^ b) & (a ^ result) & 0x80000000u) != 0) m_state.regs.xpsr |= (1u << 28);
+        else m_state.regs.xpsr &= ~(1u << 28);
     }
 
     void dumpTrace() const override {
