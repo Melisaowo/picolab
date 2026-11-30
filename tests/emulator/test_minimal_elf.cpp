@@ -218,6 +218,242 @@ private:
         return true;
     }
 
+    // Real-firmware instruction mix: MOV (LSL #0) copies, ADD/SUB reg/imm3,
+    // 64-bit add/sub carry chains (ADCS/SBCS), signed/unsigned compares with
+    // the correct carry/overflow flags and BLX (register) function-pointer
+    // calls - exactly the patterns GCC emits for Pico SDK firmware (memcpy,
+    // soft-float, struct copies). Encodings verified against
+    // arm-none-eabi-gcc -mcpu=cortex-m0plus. Results are written to
+    // 0x20000200.. for the test to check.
+    static bool writeCpuSemanticsElf(const QString& path) {
+        const quint32 loadAddr = 0x10000000;
+        const quint32 codeAddr = 0x10000300;
+        const int fileSize = 0x400;
+        const int dataOffset = 0x80;
+
+        QByteArray file;
+        // ELF header (52 bytes)
+        file.append("\x7f""ELF", 4);
+        file.append(char(1)); file.append(char(1)); file.append(char(1));
+        file.append(QByteArray(9, '\0'));
+        appendU16(file, 2);       // ET_EXEC
+        appendU16(file, 40);      // EM_ARM
+        appendU32(file, 1);
+        appendU32(file, codeAddr | 1); // e_entry (Thumb)
+        appendU32(file, 52);
+        appendU32(file, 0);
+        appendU32(file, 0x05000000);
+        appendU16(file, 52);
+        appendU16(file, 32);
+        appendU16(file, 1);
+        appendU16(file, 0); appendU16(file, 0); appendU16(file, 0);
+        if (file.size() != 52) return false;
+
+        // Program header (32 bytes)
+        appendU32(file, 1);
+        appendU32(file, dataOffset);
+        appendU32(file, loadAddr);
+        appendU32(file, loadAddr);
+        appendU32(file, quint32(fileSize));
+        appendU32(file, quint32(fileSize));
+        appendU32(file, 5);
+        appendU32(file, 4);
+        if (file.size() != 84) return false;
+
+        file.append(QByteArray(dataOffset - file.size(), '\0'));
+
+        QByteArray seg(fileSize, '\0');
+        auto poke32 = [&seg](int off, quint32 v) {
+            seg[off + 0] = char(v & 0xFF);
+            seg[off + 1] = char((v >> 8) & 0xFF);
+            seg[off + 2] = char((v >> 16) & 0xFF);
+            seg[off + 3] = char((v >> 24) & 0xFF);
+        };
+        poke32(0x000, 0x20004000);    // initial SP
+        poke32(0x004, codeAddr | 1); // reset handler (Thumb)
+
+        const int codeOff = int(codeAddr - loadAddr);
+        const quint16 code[] = {
+            0x2042, // movs r0, #0x42
+            0x0001, // movs r1, r0        (LSL #0 = MOV: copy, must not zero)
+            0x000a, // movs r2, r1
+            0x188b, // adds r3, r1, r2    (ADD reg form)
+            0x1a5c, // subs r4, r3, r1    (SUB reg form)
+            0x1de5, // adds r5, r4, #7    (ADD imm3 form)
+            0x1eee, // subs r6, r5, #3    (SUB imm3 form)
+            0x4815, // ldr r0, [pc, #84]  -> 0x20000200 (result base)
+            0x6001, // str r1, [r0, #0]
+            0x6042, // str r2, [r0, #4]
+            0x6083, // str r3, [r0, #8]
+            0x60c4, // str r4, [r0, #12]
+            0x6105, // str r5, [r0, #16]
+            0x6146, // str r6, [r0, #20]
+            0x21ff, // movs r1, #0xff
+            0x0609, // lsls r1, r1, #24   -> 0xFF000000
+            0x1849, // adds r1, r1, r1    -> 0xFE000000, carry out
+            0x2200, // movs r2, #0
+            0x4152, // adcs r2, r2        -> r2 = 0 + 0 + carry = 1
+            0x6181, // str r1, [r0, #24]
+            0x61c2, // str r2, [r0, #28]
+            0x2300, // movs r3, #0
+            0x2401, // movs r4, #1
+            0x2501, // movs r5, #1
+            0x2600, // movs r6, #0
+            0x1b5b, // subs r3, r3, r5    -> 0xFFFFFFFF, borrow (C=0)
+            0x41b4, // sbcs r4, r6        -> 1 - 0 - 1 = 0, C = NOT borrow
+            0x6203, // str r3, [r0, #32]
+            0x6244, // str r4, [r0, #36]
+            0x2580, // movs r5, #0x80
+            0x062d, // lsls r5, r5, #24   -> 0x80000000 (-2^31)
+            0x2601, // movs r6, #1
+            0x42b5, // cmp r5, r6         -> -2^31 < 1 signed (N != V)
+            0xdb01, // blt +2             must be taken
+            0x2722, // movs r7, #0x22     (wrong-marker)
+            0xe000, // b +0               skip
+            0x2711, // movs r7, #0x11     (taken-marker)
+            0x6287, // str r7, [r0, #40]
+            0x42ae, // cmp r6, r5         -> 1 < 0x80000000 unsigned (borrow)
+            0xd201, // bcs +2             must NOT be taken (C = NOT borrow)
+            0x2733, // movs r7, #0x33     (borrow-correct marker)
+            0xe000, // b +0
+            0x2744, // movs r7, #0x44     (wrong-marker)
+            0x62c7, // str r7, [r0, #44]
+            0x4b03, // ldr r3, [pc, #12]  -> thumb_fn | 1
+            0x4798, // blx r3             (BLX register: link + call)
+            0x6307, // str r7, [r0, #48]
+            0xe7fe, // b .
+            // thumb_fn (0x10000360):
+            0x2755, // movs r7, #0x55
+            0x4770, // bx lr
+        };
+        for (int i = 0; i < int(sizeof(code) / sizeof(code[0])); ++i) {
+            seg[codeOff + i * 2 + 0] = char(code[i] & 0xFF);
+            seg[codeOff + i * 2 + 1] = char((code[i] >> 8) & 0xFF);
+        }
+        poke32(0x364, 0x20000200);            // literal: result base
+        poke32(0x368, codeAddr + 0x60 + 1);   // literal: thumb_fn | 1
+
+        file.append(seg);
+        if (file.size() != dataOffset + fileSize) return false;
+
+        QFile out(path);
+        if (!out.open(QIODevice::WriteOnly)) return false;
+        out.write(file);
+        out.close();
+        return true;
+    }
+
+    // Minimal ELF with a real section header table + .symtab/.strtab, to lock
+    // symbol lookup (used by the fixture tests for g_who_am_i_result). Symbol
+    // names must terminate at the NUL byte - a substr() to the end of the
+    // string table made every lookup fail.
+    static bool writeSymtabElf(const QString& path) {
+        const quint32 loadAddr = 0x10000000;
+        const quint32 codeAddr = 0x10000300;
+        const int dataOffset = 0x80;   // segment payload offset in file
+        const int fileSize = 0x400;
+        const int symtabOff = dataOffset + fileSize; // 0x480
+        const int strtabOff = symtabOff + 3 * 16;    // 0x4B0
+        const int shstrOff = 0x4C4;
+        const int shdrOff = 0x4E8;     // 5 * 40 byte section headers
+        const int totalSize = shdrOff + 5 * 40;
+
+        QByteArray file;
+        // ELF header (52 bytes)
+        file.append("\x7f""ELF", 4);
+        file.append(char(1)); file.append(char(1)); file.append(char(1));
+        file.append(QByteArray(9, '\0'));
+        appendU16(file, 2);       // ET_EXEC
+        appendU16(file, 40);      // EM_ARM
+        appendU32(file, 1);
+        appendU32(file, codeAddr | 1); // e_entry (Thumb)
+        appendU32(file, 52);      // e_phoff
+        appendU32(file, quint32(shdrOff)); // e_shoff
+        appendU32(file, 0x05000000);
+        appendU16(file, 52);
+        appendU16(file, 32);
+        appendU16(file, 1);
+        appendU16(file, 40);      // e_shentsize
+        appendU16(file, 5);       // e_shnum
+        appendU16(file, 4);       // e_shstrndx
+        if (file.size() != 52) return false;
+
+        // Program header (32 bytes)
+        appendU32(file, 1);
+        appendU32(file, dataOffset);
+        appendU32(file, loadAddr);
+        appendU32(file, loadAddr);
+        appendU32(file, quint32(fileSize));
+        appendU32(file, quint32(fileSize));
+        appendU32(file, 5);
+        appendU32(file, 4);
+        if (file.size() != 84) return false;
+
+        file.append(QByteArray(dataOffset - file.size(), '\0'));
+
+        // Segment payload: vector table + two Thumb instructions
+        QByteArray seg(fileSize, '\0');
+        auto poke32 = [&seg](int off, quint32 v) {
+            seg[off + 0] = char(v & 0xFF);
+            seg[off + 1] = char((v >> 8) & 0xFF);
+            seg[off + 2] = char((v >> 16) & 0xFF);
+            seg[off + 3] = char((v >> 24) & 0xFF);
+        };
+        poke32(0x000, 0x20004000);        // initial SP
+        poke32(0x004, codeAddr | 1);     // reset handler (Thumb)
+        const int codeOff = int(codeAddr - loadAddr);
+        seg[codeOff + 0] = char(0x42); seg[codeOff + 1] = char(0x20); // movs r0, #0x42
+        seg[codeOff + 2] = char(0xFE); seg[codeOff + 3] = char(0xE7); // b .
+        file.append(seg);
+        if (file.size() != symtabOff) return false;
+
+        // .symtab: null + g_marker (data) + g_code (function)
+        auto appendSym = [](QByteArray& b, quint32 name, quint32 value,
+                                quint32 size, quint8 info, quint16 shndx) {
+            appendU32(b, name);
+            appendU32(b, value);
+            appendU32(b, size);
+            b.append(char(info));
+            b.append(char(0)); // st_other
+            appendU16(b, shndx);
+        };
+        appendSym(file, 0, 0, 0, 0, 0);
+        appendSym(file, 1, 0x20000200, 4, (1 << 4) | 1, 1);   // "g_marker"
+        appendSym(file, 10, codeAddr | 1, 2, (1 << 4) | 2, 1); // "g_code"
+        if (file.size() != strtabOff) return false;
+
+        // .strtab: \0 g_marker\0 g_code\0
+        file.append(QByteArray("\0g_marker\0g_code\0", 18));
+        file.append(QByteArray(shstrOff - file.size(), '\0'));
+
+        // .shstrtab: \0 .text\0 .symtab\0 .strtab\0 .shstrtab\0
+        file.append(QByteArray("\0.text\0.symtab\0.strtab\0.shstrtab\0", 34));
+        file.append(QByteArray(shdrOff - file.size(), '\0'));
+
+        // Section headers (5 x 40 bytes)
+        auto appendShdr = [](QByteArray& b, quint32 name, quint32 type,
+                                 quint32 flags, quint32 addr, quint32 offset,
+                                 quint32 size, quint32 link, quint32 info,
+                                 quint32 align, quint32 entsize) {
+            appendU32(b, name); appendU32(b, type); appendU32(b, flags);
+            appendU32(b, addr); appendU32(b, offset); appendU32(b, size);
+            appendU32(b, link); appendU32(b, info);
+            appendU32(b, align); appendU32(b, entsize);
+        };
+        appendShdr(file, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);                    // [0] null
+        appendShdr(file, 1, 1, 0x6, codeAddr, quint32(dataOffset + codeOff), 4, 0, 0, 4, 0); // [1] .text
+        appendShdr(file, 7, 2, 0, 0, quint32(symtabOff), 48, 3, 1, 4, 16); // [2] .symtab
+        appendShdr(file, 15, 3, 0, 0, quint32(strtabOff), 18, 0, 0, 1, 0); // [3] .strtab
+        appendShdr(file, 23, 3, 0, 0, quint32(shstrOff), 34, 0, 0, 1, 0);  // [4] .shstrtab
+        if (file.size() != totalSize) return false;
+
+        QFile out(path);
+        if (!out.open(QIODevice::WriteOnly)) return false;
+        out.write(file);
+        out.close();
+        return true;
+    }
+
 private slots:
     void initTestCase() {
         Logger::initialize(QTemporaryDir().path(), LogLevel::Debug);
@@ -285,6 +521,63 @@ private slots:
         quint32 halfRoundtrip = 0;
         QVERIFY(emu.readMemory(0x2000040C, reinterpret_cast<uint8_t*>(&halfRoundtrip), 4));
         QCOMPARE(halfRoundtrip, 0x5678u); // STRH/LDRH round-trip
+    }
+
+    void testCpuInstructionSemantics() {
+        // Regression for the real-firmware failures: ADD/SUB reg/imm3 was
+        // misdecoded as shifts and MOV (LSL #0) zeroed its destination, so
+        // every real Pico SDK firmware computed garbage (motors never spooled
+        // up, WHO_AM_I reads failed). Also locks in ARM carry/overflow flag
+        // semantics for the ADCS/SBCS chains used by soft-float and 64-bit
+        // arithmetic, plus BLX (register).
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QString elfPath = dir.path() + "/cpu_semantics.elf";
+        QVERIFY(writeCpuSemanticsElf(elfPath));
+
+        Emulator emu;
+        QVERIFY2(emu.loadFirmware(elfPath), qPrintable("load failed: " + emu.lastError()));
+        emu.start();
+        emu.run(10000, std::chrono::milliseconds(5000));
+
+        auto readWord = [&emu](quint32 addr) -> quint32 {
+            quint32 v = 0;
+            emu.readMemory(addr, reinterpret_cast<uint8_t*>(&v), 4);
+            return v;
+        };
+
+        QCOMPARE(readWord(0x20000200 + 0x00), 0x42u);        // movs r1, r0 copied
+        QCOMPARE(readWord(0x20000200 + 0x04), 0x42u);        // movs r2, r1 copied
+        QCOMPARE(readWord(0x20000200 + 0x08), 0x84u);        // adds r3, r1, r2
+        QCOMPARE(readWord(0x20000200 + 0x0C), 0x42u);        // subs r4, r3, r1
+        QCOMPARE(readWord(0x20000200 + 0x10), 0x49u);        // adds r5, r4, #7
+        QCOMPARE(readWord(0x20000200 + 0x14), 0x46u);        // subs r6, r5, #3
+        QCOMPARE(readWord(0x20000200 + 0x18), 0xFE000000u);  // add carry chain lo
+        QCOMPARE(readWord(0x20000200 + 0x1C), 0x00000001u);  // adcs picked up carry
+        QCOMPARE(readWord(0x20000200 + 0x20), 0xFFFFFFFFu);  // sub borrow chain lo
+        QCOMPARE(readWord(0x20000200 + 0x24), 0x00000000u);  // sbcs NOT-borrow
+        QCOMPARE(readWord(0x20000200 + 0x28), 0x00000011u);  // blt taken (N != V)
+        QCOMPARE(readWord(0x20000200 + 0x2C), 0x00000033u);  // unsigned borrow (C)
+        QCOMPARE(readWord(0x20000200 + 0x30), 0x00000055u);  // blx r3 round trip
+    }
+
+    void testSymbolLookup() {
+        // Regression: symbol names must stop at the NUL byte. The name lookup
+        // used substr() to the end of the string table, so every symbol
+        // carried trailing garbage and symbolAddress() always returned 0 -
+        // which made the fixture tests fail with "g_who_am_i_result symbol
+        // missing".
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QString elfPath = dir.path() + "/symtab.elf";
+        QVERIFY(writeSymtabElf(elfPath));
+
+        Emulator emu;
+        QVERIFY2(emu.loadFirmware(elfPath), qPrintable("load failed: " + emu.lastError()));
+
+        QCOMPARE(emu.symbolAddress("g_marker"), 0x20000200u);
+        QCOMPARE(emu.symbolAddress("g_code"), 0x10000301u);
+        QCOMPARE(emu.symbolAddress("no_such_symbol"), 0u);
     }
 
     void testRunMinimalElf() {

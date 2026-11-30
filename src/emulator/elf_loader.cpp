@@ -234,7 +234,7 @@ public:
 
             std::string name;
             if (shdr.sh_name < shstrtab.size()) {
-                name = shstrtab.substr(shdr.sh_name);
+                name = std::string(shstrtab.c_str() + shdr.sh_name); // stop at NUL
             }
 
             // Check if this section is already covered by a segment
@@ -291,7 +291,7 @@ public:
 
                                 std::string symName;
                                 if (sym.st_name < strtab.size()) {
-                                    symName = strtab.substr(sym.st_name);
+                                    symName = std::string(strtab.c_str() + sym.st_name); // stop at NUL
                                 }
 
                                 ElfSymbol symbol;
