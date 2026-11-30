@@ -343,6 +343,152 @@ private:
         return true;
     }
 
+    // Thumb-1 extend/reverse instructions (UXTH/UXTB/SXTH/SXTB, REV/REV16/
+    // REVSH), the ADD/SUB SP immediate round trip, and the emulated boot ROM
+    // lookup flow exactly as the Pico SDK uses it (rom_func_lookup: halfword
+    // pointers at ROM 0x14/0x18, rom_table_lookup(table, code), then a call
+    // through the returned stub). Missing UXTH halted every real firmware at
+    // its first short-cast, and the inverted ADD/SUB SP bit made stacks grow
+    // upward into data. The boot ROM flow is what the SDK startup uses for
+    // memset/memcpy (motors never spooled up in CI). Encodings verified
+    // against arm-none-eabi-as -mcpu=cortex-m0plus. Test A writes results to
+    // 0x20000300.., Test B (boot ROM) to 0x20000380..
+    static bool writeThumbMiscElf(const QString& path) {
+        const quint32 loadAddr = 0x10000000;
+        const quint32 codeAddr = 0x10000300;
+        const int fileSize = 0x400;
+        const int dataOffset = 0x80;
+
+        QByteArray file;
+        // ELF header (52 bytes)
+        file.append("\x7f""ELF", 4);
+        file.append(char(1)); file.append(char(1)); file.append(char(1));
+        file.append(QByteArray(9, '\0'));
+        appendU16(file, 2);       // ET_EXEC
+        appendU16(file, 40);      // EM_ARM
+        appendU32(file, 1);
+        appendU32(file, codeAddr | 1); // e_entry (Thumb)
+        appendU32(file, 52);
+        appendU32(file, 0);
+        appendU32(file, 0x05000000);
+        appendU16(file, 52);
+        appendU16(file, 32);
+        appendU16(file, 1);
+        appendU16(file, 0); appendU16(file, 0); appendU16(file, 0);
+        if (file.size() != 52) return false;
+
+        // Program header (32 bytes)
+        appendU32(file, 1);
+        appendU32(file, dataOffset);
+        appendU32(file, loadAddr);
+        appendU32(file, loadAddr);
+        appendU32(file, quint32(fileSize));
+        appendU32(file, quint32(fileSize));
+        appendU32(file, 5);
+        appendU32(file, 4);
+        if (file.size() != 84) return false;
+
+        file.append(QByteArray(dataOffset - file.size(), '\0'));
+
+        QByteArray seg(fileSize, '\0');
+        auto poke32 = [&seg](int off, quint32 v) {
+            seg[off + 0] = char(v & 0xFF);
+            seg[off + 1] = char((v >> 8) & 0xFF);
+            seg[off + 2] = char((v >> 16) & 0xFF);
+            seg[off + 3] = char((v >> 24) & 0xFF);
+        };
+        poke32(0x000, 0x20004000);    // initial SP
+        poke32(0x004, codeAddr | 1); // reset handler (Thumb)
+
+        const int codeOff = int(codeAddr - loadAddr);
+        const quint16 code[] = {
+            // ---- Test A: extend/reverse + ADD/SUB SP ----
+            0x481d, // ldr r0, [pc, #116] -> 0x80FF7CC4
+            0xb281, // uxth r1, r0
+            0xb2c2, // uxtb r2, r0
+            0xb203, // sxth r3, r0
+            0xb244, // sxtb r4, r0
+            0xba05, // rev r5, r0
+            0xba46, // rev16 r6, r0
+            0xbac7, // revsh r7, r0
+            0x46e8, // mov r8, sp
+            0xb099, // sub sp, #100
+            0x46e9, // mov r9, sp
+            0xb019, // add sp, #100
+            0x46ea, // mov sl, sp
+            0x4818, // ldr r0, [pc, #96]  -> 0x20000300 (results)
+            0x6001, // str r1, [r0, #0]
+            0x6042, // str r2, [r0, #4]
+            0x6083, // str r3, [r0, #8]
+            0x60c4, // str r4, [r0, #12]
+            0x6105, // str r5, [r0, #16]
+            0x6146, // str r6, [r0, #20]
+            0x6187, // str r7, [r0, #24]
+            0x4641, // mov r1, r8
+            0x61c1, // str r1, [r0, #28]
+            0x4649, // mov r1, r9
+            0x6201, // str r1, [r0, #32]
+            0x4651, // mov r1, sl
+            0x6241, // str r1, [r0, #36]
+            // ---- Test B: boot ROM lookup (SDK rom_func_lookup pattern) ----
+            0x2614, // movs r6, #20
+            0x8834, // ldrh r4, [r6, #0]  -> function table halfword at ROM 0x14
+            0x2618, // movs r6, #24
+            0x8833, // ldrh r3, [r6, #0]  -> lookup stub halfword at ROM 0x18
+            0x0020, // movs r0, r4
+            0x490f, // ldr r1, [pc, #60]  -> 0x534D ('M','S' memset)
+            0x4798, // blx r3             -> rom_table_lookup(table, code)
+            0x0005, // movs r5, r0        -> returned stub
+            0x480f, // ldr r0, [pc, #60]  -> 0x20000200 (buf)
+            0x21ab, // movs r1, #0xab
+            0x2210, // movs r2, #16
+            0x47a8, // blx r5             -> memset(buf, 0xAB, 16)
+            0x4e0d, // ldr r6, [pc, #52]  -> 0x20000200
+            0x7837, // ldrb r7, [r6, #0]
+            0x7bf0, // ldrb r0, [r6, #15]
+            0x0200, // lsls r0, r0, #8
+            0x4307, // orrs r7, r0        -> 0xABAB
+            0x4e0b, // ldr r6, [pc, #44]  -> 0x20000380 (results)
+            0x6037, // str r7, [r6, #0]
+            0x0020, // movs r0, r4
+            0x490b, // ldr r1, [pc, #44]  -> 0x3350 ('P','3' popcount32)
+            0x4798, // blx r3
+            0x0005, // movs r5, r0
+            0x480a, // ldr r0, [pc, #40]  -> 0xF0F0F0F0
+            0x47a8, // blx r5             -> popcount32 = 16
+            0x6070, // str r0, [r6, #4]
+            0x0020, // movs r0, r4
+            0x4909, // ldr r1, [pc, #36]  -> 0x5A5A ('Z','Z' unknown)
+            0x4798, // blx r3             -> must return NULL
+            0x60b0, // str r0, [r6, #8]
+            0x4f09, // ldr r7, [pc, #36]  -> 0xC0DE600D
+            0x60f7, // str r7, [r6, #12]
+            0xe7fe, // b .
+        };
+        for (int i = 0; i < int(sizeof(code) / sizeof(code[0])); ++i) {
+            seg[codeOff + i * 2 + 0] = char(code[i] & 0xFF);
+            seg[codeOff + i * 2 + 1] = char((code[i] >> 8) & 0xFF);
+        }
+        // Literal pool (at code offsets 0x78-0x9B)
+        poke32(codeOff + 0x78, 0x80FF7CC4);
+        poke32(codeOff + 0x7c, 0x20000300);
+        poke32(codeOff + 0x80, 0x0000534D);
+        poke32(codeOff + 0x84, 0x20000200);
+        poke32(codeOff + 0x88, 0x20000380);
+        poke32(codeOff + 0x8c, 0x00003350);
+        poke32(codeOff + 0x90, 0xF0F0F0F0);
+        poke32(codeOff + 0x94, 0x00005A5A);
+        poke32(codeOff + 0x98, 0xC0DE600D);
+
+        file.append(seg);
+        if (file.size() != dataOffset + fileSize) return false;
+
+        QFile out(path);
+        if (!out.open(QIODevice::WriteOnly)) return false;
+        out.write(file);
+        out.close();
+        return true;
+    }
     // Minimal ELF with a real section header table + .symtab/.strtab, to lock
     // symbol lookup (used by the fixture tests for g_who_am_i_result). Symbol
     // names must terminate at the NUL byte - a substr() to the end of the
@@ -559,6 +705,75 @@ private slots:
         QCOMPARE(readWord(0x20000200 + 0x28), 0x00000011u);  // blt taken (N != V)
         QCOMPARE(readWord(0x20000200 + 0x2C), 0x00000033u);  // unsigned borrow (C)
         QCOMPARE(readWord(0x20000200 + 0x30), 0x00000055u);  // blx r3 round trip
+    }
+
+    void testThumbExtendRevAndSpAdjust() {
+        // Regression: the whole Thumb-1 extend family (UXTH/UXTB/SXTH/SXTB)
+        // and byte reversal (REV/REV16/REVSH) were missing from the decode -
+        // real firmware halts on its first unsigned short cast. Also locks the
+        // ADD/SUB SP immediate bit (bit 7: 0=ADD, 1=SUB) which was inverted,
+        // making stacks grow upward into data on large frames.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QString elfPath = dir.path() + "/thumb_misc.elf";
+        QVERIFY(writeThumbMiscElf(elfPath));
+
+        Emulator emu;
+        QVERIFY2(emu.loadFirmware(elfPath), qPrintable("load failed: " + emu.lastError()));
+        emu.start();
+        emu.run(10000, std::chrono::milliseconds(5000));
+
+        auto readWord = [&emu](quint32 addr) -> quint32 {
+            quint32 v = 0;
+            emu.readMemory(addr, reinterpret_cast<uint8_t*>(&v), 4);
+            return v;
+        };
+
+        QCOMPARE(readWord(0x20000300 + 0x00), 0x00007CC4u);  // uxth
+        QCOMPARE(readWord(0x20000300 + 0x04), 0x000000C4u);  // uxtb
+        QCOMPARE(readWord(0x20000300 + 0x08), 0x00007CC4u);  // sxth
+        QCOMPARE(readWord(0x20000300 + 0x0C), 0xFFFFFFC4u);  // sxtb
+        QCOMPARE(readWord(0x20000300 + 0x10), 0xC47CFF80u);  // rev
+        QCOMPARE(readWord(0x20000300 + 0x14), 0xFF80C47Cu);  // rev16
+        QCOMPARE(readWord(0x20000300 + 0x18), 0xFFFFC47Cu);  // revsh
+
+        const quint32 spBefore = readWord(0x20000300 + 0x1C);
+        const quint32 spAfterSub = readWord(0x20000300 + 0x20);
+        const quint32 spAfterAdd = readWord(0x20000300 + 0x24);
+        QCOMPARE(spBefore - spAfterSub, 100u);  // sub sp, #100 shrinks the stack
+        QCOMPARE(spAfterAdd, spBefore);         // add sp, #100 restores it
+    }
+
+    void testBootRomFunctionLookup() {
+        // Regression for the CI fixture failures: SDK startup resolves
+        // memset/memcpy through rom_func_lookup() - halfword pointers at ROM
+        // 0x14/0x18, rom_table_lookup(table, code), then a call through the
+        // returned stub. The emulator never patched the ROM root pointers, so
+        // the SDK called into raw second-stage-bootloader bytes and the
+        // firmware died before main() (motors never spooled up, WHO_AM_I
+        // reads failed). This runs the exact SDK lookup pattern and checks
+        // the memset stub ('M','S'), popcount32 ('P','3') and that unknown
+        // codes return NULL.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QString elfPath = dir.path() + "/thumb_misc.elf";
+        QVERIFY(writeThumbMiscElf(elfPath));
+
+        Emulator emu;
+        QVERIFY2(emu.loadFirmware(elfPath), qPrintable("load failed: " + emu.lastError()));
+        emu.start();
+        emu.run(10000, std::chrono::milliseconds(5000));
+
+        auto readWord = [&emu](quint32 addr) -> quint32 {
+            quint32 v = 0;
+            emu.readMemory(addr, reinterpret_cast<uint8_t*>(&v), 4);
+            return v;
+        };
+
+        QCOMPARE(readWord(0x20000380 + 0x00), 0x0000ABABu);  // ROM memset filled the buffer
+        QCOMPARE(readWord(0x20000380 + 0x04), 16u);          // ROM popcount32(0xF0F0F0F0)
+        QCOMPARE(readWord(0x20000380 + 0x08), 0u);           // unknown code -> NULL
+        QCOMPARE(readWord(0x20000380 + 0x0C), 0xC0DE600Du);  // flow completed
     }
 
     void testSymbolLookup() {
