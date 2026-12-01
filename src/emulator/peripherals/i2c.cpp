@@ -152,10 +152,16 @@ bool I2CPeripheral::writeRegister(uint32_t offset, uint32_t value) {
                     qCDebug(emulatorLog) << "I2C READ: device transaction success=" << success << " result=0x" << QString::number(result, 16);
                     if (success) {
                         m_impl->rxFifo.push(static_cast<uint32_t>(result | 0x800)); // Set FIRST_DATA_BYTE bit
-                        m_impl->rxFlr = 1;
-                        m_impl->status &= ~0x04u; // Clear RFE
+                        m_impl->rxFlr = static_cast<uint32_t>(m_impl->rxFifo.size());
+                        m_impl->status &= ~0x04u; // Clear TFE
                         m_impl->status |= 0x08;  // Set RFNE
                         m_impl->intrStat |= 0x04; // RX_FULL
+                        // Real I2C devices auto-increment their register pointer on
+                        // sequential reads (a multi-byte read streams consecutive
+                        // registers). Advance until the transaction's STOP.
+                        if (m_impl->hasPendingRegAddr) {
+                            m_impl->pendingRegAddr++;
+                        }
                         // Only consume pendingRegAddr on STOP, not on RESTART
                         // RESTART means we're continuing the transaction (e.g., for multi-byte reads)
                     } else {
@@ -246,6 +252,11 @@ bool I2CPeripheral::writeRegister(uint32_t offset, uint32_t value) {
                     m_impl->status |= 0x02;  // TFNF
                 }
             }
+            // The command is "transmitted" instantly in the emulator: with
+            // IC_CON.TX_EMPTY_CTRL set (as the Pico SDK configures it), the SDK
+            // waits for TX_EMPTY after every DATA_CMD write to know the byte
+            // went out. Set it unconditionally after each command.
+            m_impl->intrStat |= 0x10; // TX_EMPTY
             break;
         }
         case IC_SS_SCL_HCNT:
@@ -433,14 +444,18 @@ bool I2CPeripheral::readRegister(uint32_t offset, uint32_t& value) {
             value = m_impl->enable;
             break;
         case IC_STATUS: {
+            // IC_STATUS: ACTIVITY(0), TFNF(1), TFE(2), RFNE(3), RFF(4), MST_ACTIVITY(5)
             uint32_t status = 0;
             if (m_impl->enabled) status |= 0x01; // ACTIVITY
-            if (m_impl->rxFlr == 0) status |= 0x04; // RFE
             if (m_impl->txFlr == 0) {
                 status |= 0x04; // TFE
                 status |= 0x02; // TFNF
             }
-            if (m_impl->enabled) status |= 0x10; // MST_ACTIVITY
+            if (m_impl->rxFlr > 0) {
+                status |= 0x08; // RFNE
+                if (m_impl->rxFlr >= 16) status |= 0x10; // RFF
+            }
+            if (m_impl->enabled) status |= 0x20; // MST_ACTIVITY
             value = status;
             break;
         }

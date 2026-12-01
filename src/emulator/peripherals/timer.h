@@ -11,23 +11,27 @@ class Timer : public QObject {
 
 public:
     static constexpr uint32_t TIMER_BASE = 0x40054000;
-    static constexpr uint32_t TIMER_SIZE = 0x44;  // 68 bytes - matches RP2040 timer_hw_t struct size
+    static constexpr uint32_t TIMER_SIZE = 0x44;  // covers up to TIMER_INTS (0x40)
     static constexpr int NUM_ALARMS = 4;
 
-    // Register offsets
-    static constexpr uint32_t REG_TIMELR = 0x00;  // Lower 32 bits of time
-    static constexpr uint32_t REG_TIMEHR = 0x04;  // Upper 32 bits of time
-    static constexpr uint32_t REG_ALARM0 = 0x0C;  // Alarm 0
-    static constexpr uint32_t REG_ALARM1 = 0x10;  // Alarm 1
-    static constexpr uint32_t REG_ALARM2 = 0x14;  // Alarm 2
-    static constexpr uint32_t REG_ALARM3 = 0x18;  // Alarm 3
-    static constexpr uint32_t REG_ARMED  = 0x1C;  // Armed alarms
-    static constexpr uint32_t REG_TIMERAWH = 0x20; // Time upper (hw)
-    static constexpr uint32_t REG_TIMERAWL = 0x24; // Time lower (hw)
-    static constexpr uint32_t REG_DBGPAUSE = 0x28; // Debug pause
-    static constexpr uint32_t REG_INTE = 0x30;     // Interrupt enable
-    static constexpr uint32_t REG_INTF = 0x34;     // Interrupt force
-    static constexpr uint32_t REG_INTS = 0x38;     // Interrupt status
+    // Register offsets (RP2040 datasheet register list: TIMER_TIMEHW..TIMER_INTS)
+    static constexpr uint32_t REG_TIMEHW = 0x00;   // W:  write TIMELW first, then TIMEHW
+    static constexpr uint32_t REG_TIMELW = 0x04;   // W
+    static constexpr uint32_t REG_TIMEHR = 0x08;   // R:  upper 32 bits (latched by TIMELR read)
+    static constexpr uint32_t REG_TIMELR = 0x0C;   // R:  lower 32 bits (latches TIMEHR)
+    static constexpr uint32_t REG_ALARM0 = 0x10;   // Alarm 0
+    static constexpr uint32_t REG_ALARM1 = 0x14;   // Alarm 1
+    static constexpr uint32_t REG_ALARM2 = 0x18;   // Alarm 2
+    static constexpr uint32_t REG_ALARM3 = 0x1C;   // Alarm 3
+    static constexpr uint32_t REG_ARMED  = 0x20;   // Armed alarms (write 1 to disarm)
+    static constexpr uint32_t REG_TIMERAWH = 0x24; // R:  raw upper 32 bits (no latch)
+    static constexpr uint32_t REG_TIMERAWL = 0x28; // R:  raw lower 32 bits
+    static constexpr uint32_t REG_DBGPAUSE = 0x2C;
+    static constexpr uint32_t REG_PAUSE = 0x30;
+    static constexpr uint32_t REG_NMI_MASK = 0x34;
+    static constexpr uint32_t REG_INTE = 0x38;     // Interrupt enable
+    static constexpr uint32_t REG_INTF = 0x3C;     // Interrupt force
+    static constexpr uint32_t REG_INTS = 0x40;     // Interrupt status
 
     struct Alarm {
         uint64_t targetTime = 0;
@@ -75,6 +79,11 @@ private:
     std::array<Alarm, NUM_ALARMS> m_alarms;
     uint32_t m_irqEnabled = 0;
     uint32_t m_irqFlags = 0;
+    // TIMEHR latch: reading TIMELR latches the upper 32 bits into TIMEHR
+    mutable uint32_t m_timehrLatched = 0;
+    mutable uint32_t m_timelwLatch = 0; // for TIMEHW writes (TIMELW first)
+    mutable uint32_t m_pause = 0;
+    mutable uint32_t m_nmiMask = 0;
 };
 
 } // namespace picolab

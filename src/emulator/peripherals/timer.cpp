@@ -83,11 +83,17 @@ void Timer::clearIrq(uint32_t mask) {
 
 bool Timer::readRegister(uint32_t offset, uint32_t& value) const {
     switch (offset) {
+        case REG_TIMEHW:
+        case REG_TIMELW:
+            value = 0; // write-only
+            return true;
         case REG_TIMELR:
+            // Reading TIMELR latches TIMEHR ("always read timelr before timehr")
+            m_timehrLatched = static_cast<uint32_t>((m_timeUs >> 32) & 0xFFFFFFFF);
             value = static_cast<uint32_t>(m_timeUs & 0xFFFFFFFF);
             return true;
         case REG_TIMEHR:
-            value = static_cast<uint32_t>((m_timeUs >> 32) & 0xFFFFFFFF);
+            value = m_timehrLatched;
             return true;
         case REG_ALARM0:
         case REG_ALARM1:
@@ -114,6 +120,8 @@ bool Timer::readRegister(uint32_t offset, uint32_t& value) const {
             value = timerawl();
             return true;
         case REG_DBGPAUSE:
+        case REG_PAUSE:
+        case REG_NMI_MASK:
             value = 0;
             return true;
         case REG_INTE:
@@ -123,7 +131,7 @@ bool Timer::readRegister(uint32_t offset, uint32_t& value) const {
             value = 0;
             return true;
         case REG_INTS:
-            value = m_irqFlags;
+            value = m_irqFlags & m_irqEnabled;
             return true;
         default:
             return false;
@@ -132,8 +140,15 @@ bool Timer::readRegister(uint32_t offset, uint32_t& value) const {
 
 bool Timer::writeRegister(uint32_t offset, uint32_t value) {
     switch (offset) {
-        case REG_TIMELR:
+        case REG_TIMEHW:
+            // "to change time write to timelw before timehw"
+            m_timeUs = (static_cast<uint64_t>(value) << 32) | m_timelwLatch;
+            return true;
+        case REG_TIMELW:
+            m_timelwLatch = value;
+            return true;
         case REG_TIMEHR:
+        case REG_TIMELR:
             // Timer is read-only from hardware perspective
             return false;
         case REG_ALARM0:
@@ -147,14 +162,23 @@ bool Timer::writeRegister(uint32_t offset, uint32_t value) {
             return true;
         }
         case REG_ARMED:
-            // ARMED is read-only
-            return false;
+            // Write 1 to disarm an alarm (and clears its interrupt)
+            for (int i = 0; i < NUM_ALARMS; ++i) {
+                if (value & (1u << i)) {
+                    m_alarms[i].enabled = false;
+                    m_alarms[i].firing = false;
+                    m_irqFlags &= ~(1u << i);
+                }
+            }
+            return true;
         case REG_TIMERAWH:
         case REG_TIMERAWL:
             // Read-only
             return false;
         case REG_DBGPAUSE:
-            // Debug pause - ignore for now
+        case REG_PAUSE:
+        case REG_NMI_MASK:
+            // Plain storage
             return true;
         case REG_INTE:
             m_irqEnabled = value & 0xF;  // Only 4 alarms
@@ -164,14 +188,8 @@ bool Timer::writeRegister(uint32_t offset, uint32_t value) {
             m_irqFlags |= (value & 0xF);
             return true;
         case REG_INTS:
-            // Clear interrupts by writing 1
-            m_irqFlags &= ~(value & 0xF);
-            for (int i = 0; i < NUM_ALARMS; ++i) {
-                if (value & (1u << i)) {
-                    m_alarms[i].firing = false;
-                }
-            }
-            return true;
+            // INTS is read-only (clear via ARMED)
+            return false;
         default:
             return false;
     }

@@ -179,6 +179,7 @@ public:
 
     // Timer state (0x40054000)
     uint64_t timerCounter = 0;
+    uint64_t timerCycleAccum = 0; // CPU cycles not yet converted to timer ticks
 
     // SysTick state (PPB 0xE000E010-0xE000E01C)
     uint32_t m_systickCsr = 0;      // Control and Status Register
@@ -306,7 +307,7 @@ public:
 
         Memory::Region peripheralRegion2b;
         peripheralRegion2b.start = 0x4001D000;
-        peripheralRegion2b.size = 0xB000; // 0x4001D000 - 0x40028000
+        peripheralRegion2b.size = 0xC000; // 0x4001D000 - 0x40029000 (includes XOSC 0x40024000 + PLL_SYS 0x40028000)
         peripheralRegion2b.type = Memory::RegionType::Peripheral;
         peripheralRegion2b.readable = true;
         peripheralRegion2b.writable = true;
@@ -843,6 +844,23 @@ public:
             qCDebug(emulatorLog) << "  -> write NOT handled: offset=0x" << QString::number(offset, 16);
             return false;
         };
+        // WATCHDOG/RTC/ROSC/VREG/TBMAN (0x40058000-0x4006C000) - generic benign
+        // handlers (SDK writes WATCHDOG.TICK during startup; nothing here is polled)
+        Memory::Region miscPeriRegion;
+        miscPeriRegion.start = 0x40058000;
+        miscPeriRegion.size = 0x14000;
+        miscPeriRegion.type = Memory::RegionType::Peripheral;
+        miscPeriRegion.readable = true;
+        miscPeriRegion.writable = true;
+        miscPeriRegion.executable = false;
+        miscPeriRegion.readCallback = [this](uint32_t addr, uint8_t* data, size_t size) -> bool {
+            return handlePeripheralRead(addr, data, size);
+        };
+        miscPeriRegion.writeCallback = [this](uint32_t addr, const uint8_t* data, size_t size) -> bool {
+            return handlePeripheralWrite(addr, data, size);
+        };
+        memory->addRegion(miscPeriRegion);
+
         bool timerRegionAdded = memory->addRegion(timerRegion);
         emuTrace() << "Timer region addRegion returned: " << (timerRegionAdded ? "true" : "false") << std::endl;
         emuTrace().flush();
@@ -858,13 +876,15 @@ public:
                 if (timerPeripheral) {
                     // RP2040 timer runs at 1 MHz (1 microsecond per tick)
                     // CPU runs at ~125 MHz (125 cycles per microsecond)
-                    // So timer advances 1 microsecond per 125 CPU cycles
+                    // So timer advances 1 microsecond per 125 CPU cycles.
+                    // The callback is invoked once per CPU cycle with a delta of
+                    // 1, so accumulate until a whole microsecond has elapsed.
                     static const uint64_t CYCLES_PER_TIMER_TICK = 125;
-                    static uint64_t lastTimerTicks = 0;
-                    uint64_t timerTicks = cycles / CYCLES_PER_TIMER_TICK;
-                    if (timerTicks > lastTimerTicks) {
-                        timerPeripheral->advanceTime(timerTicks - lastTimerTicks);
-                        lastTimerTicks = timerTicks;
+                    timerCycleAccum += cycles;
+                    if (timerCycleAccum >= CYCLES_PER_TIMER_TICK) {
+                        uint64_t ticks = timerCycleAccum / CYCLES_PER_TIMER_TICK;
+                        timerCycleAccum %= CYCLES_PER_TIMER_TICK;
+                        timerPeripheral->advanceTime(ticks);
                     }
                 }
             });
@@ -1000,8 +1020,8 @@ public:
             }
         }
 
-        // Clocks at 0x40008000
-        if (addr >= 0x40008000 && addr < 0x40008000 + 0x80) {
+        // Clocks at 0x40008000 (registers up to CLK_INTS at 0xC4)
+        if (addr >= 0x40008000 && addr < 0x40008000 + 0x100) {
             uint32_t offset = addr - 0x40008000;
             uint32_t value = 0;
             if (clocksPeripheral && clocksPeripheral->readRegister(offset, value)) {
@@ -1032,9 +1052,9 @@ public:
             }
         }
 
-        // PLL_SYS at 0x4000E000 (0x100 bytes)
-        if (addr >= 0x4000E000 && addr < 0x4000E000 + 0x100) {
-            uint32_t offset = addr - 0x4000E000;
+        // PLL_SYS at 0x40028000 (real RP2040 address)
+        if (addr >= 0x40028000 && addr < 0x40028000 + 0x100) {
+            uint32_t offset = addr - 0x40028000;
             uint32_t value = 0;
             // Return sensible defaults for PLL_SYS registers
             // PLL_CTRL (0x00), PLL_PWR (0x04), PLL_FBDIV_INT (0x08), PLL_PRIM (0x0C), PLL_CS (0x10)
@@ -1052,7 +1072,7 @@ public:
                     value = 0x00000007; // POSTDIV1=7, POSTDIV2=1
                     break;
                 case 0x10: // PLL_CS (status)
-                    value = 0x00000001; // LOCK=1 (PLL locked)
+                    value = 0x00000128; // LOCK=1 (bit 8) | FBDIV echo
                     break;
                 default:
                     value = 0;
@@ -1067,9 +1087,9 @@ public:
             return true;
         }
 
-        // PLL_USB at 0x4000F000 (0x100 bytes)
-        if (addr >= 0x4000F000 && addr < 0x4000F000 + 0x100) {
-            uint32_t offset = addr - 0x4000F000;
+        // PLL_USB at 0x4002C000 (real RP2040 address)
+        if (addr >= 0x4002C000 && addr < 0x4002C000 + 0x100) {
+            uint32_t offset = addr - 0x4002C000;
             uint32_t value = 0;
             // Return sensible defaults for PLL_USB registers
             switch (offset) {
@@ -1086,7 +1106,7 @@ public:
                     value = 0x00000007;
                     break;
                 case 0x10: // PLL_CS (status)
-                    value = 0x00000001; // LOCK=1
+                    value = 0x00000128; // LOCK=1 (bit 8) | FBDIV echo
                     break;
                 default:
                     value = 0;
@@ -1101,17 +1121,17 @@ public:
             return true;
         }
 
-        // XOSC at 0x40001000 (0x80 bytes)
-        if (addr >= 0x40001000 && addr < 0x40001000 + 0x80) {
-            uint32_t offset = addr - 0x40001000;
+        // XOSC at 0x40024000 (real RP2040 address)
+        if (addr >= 0x40024000 && addr < 0x40024000 + 0x80) {
+            uint32_t offset = addr - 0x40024000;
             uint32_t value = 0;
             // XOSC registers: CTRL (0x00), STATUS (0x04), DORMANT (0x08), STARTUP (0x0C), COUNT (0x10)
             switch (offset) {
                 case 0x00: // CTRL - frequency range, enable
                     value = 0x000000FA; // FREQ_RANGE=1 (1-15MHz), ENABLE=1
                     break;
-                case 0x04: // STATUS - stable, enabled
-                    value = 0x00000003; // STABLE=1, ENABLED=1
+                case 0x04: // STATUS - STABLE is bit 31 (xosc_init() polls it)
+                    value = 0x80000003; // STABLE=1 | ENABLED=1
                     break;
                 case 0x08: // DORMANT
                     value = 0x00000000;
@@ -1212,7 +1232,16 @@ public:
         }
 
         logUnimplementedRead(addr);
-        return false;
+        // Unknown peripheral register: read as zero instead of failing the load,
+        // so status polling loops can never fault on an unmapped access
+        if (size >= 4) {
+            *reinterpret_cast<uint32_t*>(data) = 0;
+        } else if (size >= 2) {
+            *reinterpret_cast<uint16_t*>(data) = 0;
+        } else {
+            *data = 0;
+        }
+        return true;
     }
 
     bool handlePeripheralWrite(uint32_t addr, const uint8_t* data, size_t size) {
@@ -1227,10 +1256,6 @@ public:
         }
         if (cpu) {
             cpu->recordPeripheralWrite(addr, value, cpu->getCycleCount());
-        }
-        // DEBUG: Log I2C0 writes
-        if (addr >= 0x40044000 && addr < 0x40044100) {
-            printf("handlePeripheralWrite: I2C0 addr=0x%08X value=0x%08X size=%zu PC=0x%08X\n", addr, value, size, cpu ? cpu->pc() : 0);
         }
         // I2C0 base: 0x40044000
         if (addr >= 0x40044000 && addr < 0x40044000 + 0x100) {
@@ -1271,8 +1296,8 @@ public:
             }
         }
 
-        // Clocks at 0x40008000
-        if (addr >= 0x40008000 && addr < 0x40008000 + 0x80) {
+        // Clocks at 0x40008000 (registers up to CLK_INTS at 0xC4)
+        if (addr >= 0x40008000 && addr < 0x40008000 + 0x100) {
             uint32_t offset = addr - 0x40008000;
             if (clocksPeripheral && clocksPeripheral->writeRegister(offset, value)) {
                 return true;
@@ -1287,31 +1312,11 @@ public:
             }
         }
 
-        // PLL_SYS at 0x4000E000 (0x100 bytes)
-        if (addr >= 0x4000E000 && addr < 0x4000E000 + 0x100) {
-            uint32_t offset = addr - 0x4000E000;
-            // Firmware bug workaround: writes to PLL_SYS_CTRL (offset 0) should go to RESETS.RESET
-            if (offset == 0x00 && resetsPeripheral) {
-                resetsPeripheral->writeRegister(ResetsPeripheral::RESET, value);
-            }
-            return true;
-        }
-
-        // PLL_USB at 0x4000F000 (0x100 bytes)
-        if (addr >= 0x4000F000 && addr < 0x4000F000 + 0x100) {
-            uint32_t offset = addr - 0x4000F000;
-            uint32_t value = 0;
-            if (size >= 4) {
-                value = *reinterpret_cast<const uint32_t*>(data);
-            } else if (size >= 2) {
-                value = *reinterpret_cast<const uint16_t*>(data);
-            } else {
-                value = *data;
-            }
-            // Firmware bug workaround: writes to PLL_USB_CTRL (offset 0) should go to RESETS.RESET
-            if (offset == 0x00 && resetsPeripheral) {
-                resetsPeripheral->writeRegister(ResetsPeripheral::RESET, value);
-            }
+        // PLL_SYS (0x40028000) / PLL_USB (0x4002C000) / XOSC (0x40024000):
+        // writes are accepted and ignored - the PLLs always report LOCK=1 and
+        // the oscillator reports STABLE, so SDK startup polling completes
+        if ((addr >= 0x40028000 && addr < 0x4002C000 + 0x100) ||
+            (addr >= 0x40024000 && addr < 0x40024000 + 0x80)) {
             return true;
         }
 
@@ -1391,7 +1396,7 @@ public:
         }
 
         logUnimplementedWrite(addr);
-        return false;
+        return true; // accept writes to unknown peripheral registers
     }
 
     bool handlePpbRead(uint32_t addr, uint8_t* data, size_t size) {
