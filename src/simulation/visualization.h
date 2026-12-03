@@ -210,7 +210,7 @@ private:
     // Camera
     QVector3D m_cameraPos{0, -10, 5};
     QVector3D m_cameraTarget{0, 0, 0};
-    float m_cameraDistance = 10.0f;
+    float m_cameraDistance = 1.5f;
     float m_cameraAzimuth = 0.0f;
     float m_cameraElevation = 30.0f;
     int m_cameraMode = 0;
