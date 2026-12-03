@@ -113,7 +113,7 @@ void AttitudeIndicator::paintGL() {
 void AttitudeIndicator::drawHorizon() {
     // Sky (blue) - top half
     QVector<float> skyVertices;
-    QColor skyColor(0.2f, 0.4f, 0.8f, 1.0f);
+    const QColor skyColor = QColor::fromRgbF(0.2f, 0.4f, 0.8f, 1.0f);
     for (int i = 0; i <= 32; ++i) {
         float angle = M_PI * float(i) / 32.0f;
         float x = cos(angle);
@@ -125,7 +125,7 @@ void AttitudeIndicator::drawHorizon() {
 
     // Ground (brown) - bottom half
     QVector<float> groundVertices;
-    QColor groundColor(0.4f, 0.3f, 0.2f, 1.0f);
+    const QColor groundColor = QColor::fromRgbF(0.4f, 0.3f, 0.2f, 1.0f);
     for (int i = 32; i <= 64; ++i) {
         float angle = M_PI * float(i) / 32.0f;
         float x = cos(angle);
@@ -136,8 +136,8 @@ void AttitudeIndicator::drawHorizon() {
 
     // Apply roll rotation
     QMatrix4x4 model;
-    model.rotate(-m_roll * 180.0f / M_PI, 0, 0, 1);
-    model.rotate(-m_pitch * 180.0f / M_PI, 1, 0, 0);
+    model.rotate(-m_roll, 0, 0, 1);
+    model.rotate(-m_pitch, 1, 0, 0);
     m_program->setUniformValue("uModel", model);
 
     m_vao.bind();
@@ -163,7 +163,7 @@ void AttitudeIndicator::drawHorizon() {
 void AttitudeIndicator::drawAircraftSymbol() {
     // Fixed aircraft symbol (doesn't rotate with horizon)
     QVector<float> vertices;
-    QColor color(1.0f, 1.0f, 1.0f, 1.0f);
+    const QColor color = QColor::fromRgbF(1.0f, 1.0f, 1.0f, 1.0f);
 
     // Fuselage
     vertices << -0.02f << -0.15f << 0.0f << color.redF() << color.greenF() << color.blueF() << color.alphaF();
@@ -188,7 +188,8 @@ void AttitudeIndicator::drawAircraftSymbol() {
     m_program->setAttributeBuffer(0, GL_FLOAT, 0, 3, 7 * sizeof(float));
     m_program->enableAttributeArray(1);
     m_program->setAttributeBuffer(1, GL_FLOAT, 3 * sizeof(float), 4, 7 * sizeof(float));
-    glDrawArrays(GL_QUADS, 0, 8);
+    glDrawArrays(GL_TRIANGLE_FAN, 0, 4);
+    glDrawArrays(GL_TRIANGLE_FAN, 4, 4);
 
     m_vbo.release();
     m_vao.release();
@@ -197,7 +198,7 @@ void AttitudeIndicator::drawAircraftSymbol() {
 void AttitudeIndicator::drawRollScale() {
     // Roll angle scale at top
     QVector<float> vertices;
-    QColor color(1.0f, 1.0f, 1.0f, 0.7f);
+    const QColor color = QColor::fromRgbF(1.0f, 1.0f, 1.0f, 0.7f);
 
     for (int i = -180; i <= 180; i += 10) {
         float angle = i * M_PI / 180.0f;
@@ -212,13 +213,13 @@ void AttitudeIndicator::drawRollScale() {
     }
 
     // Triangle pointer at top
-    QColor ptrColor(1.0f, 0.2f, 0.2f, 1.0f);
+    const QColor ptrColor = QColor::fromRgbF(1.0f, 0.2f, 0.2f, 1.0f);
     vertices << -0.02f << -0.98f << 0.0f << ptrColor.redF() << ptrColor.greenF() << ptrColor.blueF() << ptrColor.alphaF();
     vertices <<  0.02f << -0.98f << 0.0f << ptrColor.redF() << ptrColor.greenF() << ptrColor.blueF() << ptrColor.alphaF();
     vertices <<  0.0f  << -1.05f << 0.0f << ptrColor.redF() << ptrColor.greenF() << ptrColor.blueF() << ptrColor.alphaF();
 
     QMatrix4x4 model;
-    model.rotate(-m_roll * 180.0f / M_PI, 0, 0, 1);
+    model.rotate(-m_roll, 0, 0, 1);
     m_program->setUniformValue("uModel", model);
 
     m_vao.bind();
@@ -267,7 +268,7 @@ void MotorRpmGauge::setLabel(const QString& label) {
 
 void MotorRpmGauge::initializeGL() {
     initializeOpenGLFunctions();
-    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClearColor(0.05f, 0.05f, 0.1f, 1.0f);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
@@ -310,7 +311,10 @@ void MotorRpmGauge::createGeometry() {
 void MotorRpmGauge::resizeGL(int w, int h) {
     glViewport(0, 0, w, h);
     m_projection.setToIdentity();
-    m_projection.ortho(-1.2f, 1.2f, -1.2f, 1.2f, -1.0f, 1.0f);
+    const float aspect = float(w) / float(h);
+    const float halfWidth = 1.2f * std::max(aspect, 1.0f);
+    const float halfHeight = 1.2f * std::max(1.0f / aspect, 1.0f);
+    m_projection.ortho(-halfWidth, halfWidth, -halfHeight, halfHeight, -1.0f, 1.0f);
 }
 
 void MotorRpmGauge::paintGL() {
@@ -323,30 +327,30 @@ void MotorRpmGauge::paintGL() {
     m_program->setUniformValue("uModel", model);
 
     // Background arc
-    drawArc(-135.0f, 270.0f, QColor(0.2f, 0.2f, 0.2f, 1.0f), 0.15f);
+    drawArc(-135.0f, 270.0f, QColor::fromRgbF(0.2f, 0.2f, 0.2f, 1.0f), 0.15f);
 
     // Colored arcs (green, yellow, red zones)
     float rpmRatio = m_rpm / m_maxRpm;
     float sweepAngle = -135.0f + 270.0f * rpmRatio;
 
     if (rpmRatio < 0.7f) {
-        drawArc(-135.0f, sweepAngle + 135.0f, QColor(0.0f, 0.8f, 0.0f, 1.0f), 0.15f);
+        drawArc(-135.0f, sweepAngle + 135.0f, QColor::fromRgbF(0.0f, 0.8f, 0.0f, 1.0f), 0.15f);
     } else if (rpmRatio < 0.9f) {
-        drawArc(-135.0f, 270.0f * 0.7f, QColor(0.0f, 0.8f, 0.0f, 1.0f), 0.15f);
-        drawArc(-135.0f + 270.0f * 0.7f, sweepAngle + 135.0f - 270.0f * 0.7f, QColor(1.0f, 0.8f, 0.0f, 1.0f), 0.15f);
+        drawArc(-135.0f, 270.0f * 0.7f, QColor::fromRgbF(0.0f, 0.8f, 0.0f, 1.0f), 0.15f);
+        drawArc(-135.0f + 270.0f * 0.7f, sweepAngle + 135.0f - 270.0f * 0.7f, QColor::fromRgbF(1.0f, 0.8f, 0.0f, 1.0f), 0.15f);
     } else {
-        drawArc(-135.0f, 270.0f * 0.7f, QColor(0.0f, 0.8f, 0.0f, 1.0f), 0.15f);
-        drawArc(-135.0f + 270.0f * 0.7f, 270.0f * 0.2f, QColor(1.0f, 0.8f, 0.0f, 1.0f), 0.15f);
-        drawArc(-135.0f + 270.0f * 0.9f, sweepAngle + 135.0f - 270.0f * 0.9f, QColor(1.0f, 0.0f, 0.0f, 1.0f), 0.15f);
+        drawArc(-135.0f, 270.0f * 0.7f, QColor::fromRgbF(0.0f, 0.8f, 0.0f, 1.0f), 0.15f);
+        drawArc(-135.0f + 270.0f * 0.7f, 270.0f * 0.2f, QColor::fromRgbF(1.0f, 0.8f, 0.0f, 1.0f), 0.15f);
+        drawArc(-135.0f + 270.0f * 0.9f, sweepAngle + 135.0f - 270.0f * 0.9f, QColor::fromRgbF(1.0f, 0.0f, 0.0f, 1.0f), 0.15f);
     }
 
     // Needle
     float needleAngle = -135.0f + 270.0f * rpmRatio;
-    drawNeedle(needleAngle, QColor(1.0f, 1.0f, 1.0f, 1.0f));
+    drawNeedle(needleAngle, QColor::fromRgbF(1.0f, 1.0f, 1.0f, 1.0f));
 
     // Center hub
     QVector<float> hubVertices;
-    QColor hubColor(0.3f, 0.3f, 0.3f, 1.0f);
+    const QColor hubColor = QColor::fromRgbF(0.3f, 0.3f, 0.3f, 1.0f);
     for (int i = 0; i <= 16; ++i) {
         float angle = 2.0f * M_PI * float(i) / 16.0f;
         hubVertices << 0.1f * cos(angle) << 0.1f * sin(angle) << 0.0f
@@ -365,8 +369,8 @@ void MotorRpmGauge::paintGL() {
     m_vbo.release();
     m_vao.release();
 
-    drawText();
     m_program->release();
+    drawText();
 }
 
 void MotorRpmGauge::drawArc(float startAngle, float spanAngle, const QColor& color, float thickness) {
@@ -377,9 +381,9 @@ void MotorRpmGauge::drawArc(float startAngle, float spanAngle, const QColor& col
         float angle = (startAngle + spanAngle * float(i) / segments) * M_PI / 180.0f;
         float r1 = 0.7f - thickness/2;
         float r2 = 0.7f + thickness/2;
-        vertices << r1 * cos(angle) << r1 * sin(angle) << 0.0f
+        vertices << r1 * std::sin(angle) << r1 * std::cos(angle) << 0.0f
                  << color.redF() << color.greenF() << color.blueF() << color.alphaF();
-        vertices << r2 * cos(angle) << r2 * sin(angle) << 0.0f
+        vertices << r2 * std::sin(angle) << r2 * std::cos(angle) << 0.0f
                  << color.redF() << color.greenF() << color.blueF() << color.alphaF();
     }
 
@@ -399,7 +403,7 @@ void MotorRpmGauge::drawNeedle(float angle, const QColor& color) {
     float rad = angle * M_PI / 180.0f;
     QVector<float> vertices;
     vertices << 0.0f << 0.0f << 0.0f << color.redF() << color.greenF() << color.blueF() << color.alphaF();
-    vertices << 0.65f * cos(rad) << 0.65f * sin(rad) << 0.0f
+    vertices << 0.65f * std::sin(rad) << 0.65f * std::cos(rad) << 0.0f
              << color.redF() << color.greenF() << color.blueF() << color.alphaF();
 
     m_vao.bind();
@@ -456,7 +460,7 @@ void BatteryTelemetry::setState(double voltage, double current, double soc, doub
 
 void BatteryTelemetry::initializeGL() {
     initializeOpenGLFunctions();
-    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClearColor(0.05f, 0.05f, 0.1f, 1.0f);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
@@ -519,7 +523,7 @@ void BatteryTelemetry::drawBatteryIcon(double soc) {
     QVector<float> vertices;
 
     // Battery outline
-    QColor outlineColor(1.0f, 1.0f, 1.0f, 1.0f);
+    const QColor outlineColor = QColor::fromRgbF(1.0f, 1.0f, 1.0f, 1.0f);
     float w = 1.0f, h = 0.5f;
     float x = -w/2, y = -h/2;
 
@@ -538,7 +542,7 @@ void BatteryTelemetry::drawBatteryIcon(double soc) {
     vertices << x+w << y+h*0.2f << 0.0f << outlineColor.redF() << outlineColor.greenF() << outlineColor.blueF() << outlineColor.alphaF();
 
     // Fill level
-    QColor fillColor = (soc > 0.3) ? QColor(0.0f, 0.8f, 0.0f, 1.0f) : QColor(1.0f, 0.0f, 0.0f, 1.0f);
+    QColor fillColor = (soc > 0.3) ? QColor::fromRgbF(0.0f, 0.8f, 0.0f, 1.0f) : QColor::fromRgbF(1.0f, 0.0f, 0.0f, 1.0f);
     float fillW = (w - 0.04f) * soc;
     float fillX = x + 0.02f;
     float fillY = y + 0.02f;
@@ -575,7 +579,7 @@ void BatteryTelemetry::drawBars() {
     float barH = m_current / 50.0f * 0.8f;  // Scale to 50A max
     barH = std::clamp(barH, 0.0f, 0.8f);
 
-    QColor currColor = (m_current > 0) ? QColor(1.0f, 0.5f, 0.0f, 1.0f) : QColor(0.0f, 0.5f, 1.0f, 1.0f);
+    QColor currColor = (m_current > 0) ? QColor::fromRgbF(1.0f, 0.5f, 0.0f, 1.0f) : QColor::fromRgbF(0.0f, 0.5f, 1.0f, 1.0f);
     float x = -1.5f;
     float y = -0.4f;
 
@@ -589,7 +593,7 @@ void BatteryTelemetry::drawBars() {
     float tempH = (m_temperature - 20.0f) / 60.0f * 0.8f;  // 20-80°C
     tempH = std::clamp(tempH, 0.0f, 0.8f);
 
-    QColor tempColor = (m_temperature > 50.0f) ? QColor(1.0f, 0.0f, 0.0f, 1.0f) : QColor(0.0f, 0.8f, 0.0f, 1.0f);
+    QColor tempColor = (m_temperature > 50.0f) ? QColor::fromRgbF(1.0f, 0.0f, 0.0f, 1.0f) : QColor::fromRgbF(0.0f, 0.8f, 0.0f, 1.0f);
     x = 1.2f;
 
     vertices << x << y << 0.0f << tempColor.redF() << tempColor.greenF() << tempColor.blueF() << tempColor.alphaF();
@@ -620,23 +624,13 @@ void BatteryTelemetry::drawText() {
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(QColor(255, 255, 255));
 
-    // Voltage
-    painter.setFont(QFont("Monospace", 16, QFont::Bold));
-    painter.drawText(QRectF(-1.5, -0.5, 3.0, 1.0), Qt::AlignCenter,
-                     QString("%1V").arg(m_voltage, 0, 'f', 1));
-
-    // SOC
+    const int center = height() / 2;
     painter.setFont(QFont("Monospace", 12));
-    painter.drawText(QRectF(-1.5, 0.3, 3.0, 0.5), Qt::AlignCenter,
-                     QString("SOC: %1%").arg(int(m_soc * 100)));
-
-    // Current
-    painter.drawText(QRectF(-1.8, -0.8, 1.0, 0.5), Qt::AlignCenter,
-                     QString("%1A").arg(m_current, 0, 'f', 1));
-
-    // Temperature
-    painter.drawText(QRectF(0.8, -0.8, 1.0, 0.5), Qt::AlignCenter,
-                     QString("%1°C").arg(int(m_temperature)));
+    painter.drawText(QRect(0, 0, width(), center * 3 / 4), Qt::AlignCenter,
+                     QString("%1 V   %2%").arg(m_voltage, 0, 'f', 1).arg(int(m_soc * 100)));
+    painter.drawText(QRect(0, center * 5 / 4, width(), height() - center * 5 / 4),
+                     Qt::AlignCenter,
+                     QString("%1 A   %2 °C").arg(m_current, 0, 'f', 1).arg(int(m_temperature)));
 
     painter.end();
 }
@@ -647,6 +641,9 @@ void BatteryTelemetry::drawText() {
 
 Drone3DView::Drone3DView(QWidget* parent)
     : QOpenGLWidget(parent) {
+    QSurfaceFormat surface = format();
+    surface.setDepthBufferSize(24);
+    setFormat(surface);
     setMinimumSize(400, 300);
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
@@ -749,7 +746,6 @@ void Drone3DView::createGroundGeometry() {
 
     // Ground grid
     QVector<float> vertices;
-    QColor gridColor(0.2f, 0.2f, 0.3f, 1.0f);
     float size = 50.0f;
     int divisions = 20;
 
@@ -807,7 +803,7 @@ void Drone3DView::drawDrone() {
     QVector<float> vertices;
 
     // Center body (cube)
-    QColor bodyColor(0.3f, 0.3f, 0.5f, 1.0f);
+    const QColor bodyColor = QColor::fromRgbF(0.3f, 0.3f, 0.5f, 1.0f);
     float hs = bodySize / 2;
     // 8 corners of cube
     float bodyVerts[8][3] = {
@@ -828,22 +824,15 @@ void Drone3DView::drawDrone() {
     }
 
     // Arms (4 arms at 45 degrees)
-    QColor armColor(0.2f, 0.2f, 0.3f, 1.0f);
+    const QColor armColor = QColor::fromRgbF(0.2f, 0.2f, 0.3f, 1.0f);
     for (int i = 0; i < 4; ++i) {
         float angle = (i * 90.0f + 45.0f) * M_PI / 180.0f;
-        float cx = armLen * cos(angle);
-        float cy = armLen * sin(angle);
-
-        // Arm as rectangular prism
-        float ax[4] = {-armW/2, armW/2, armW/2, -armW/2};
-        float ay[4] = {-armLen/2, -armLen/2, armLen/2, armLen/2};
-
-        for (int v = 0; v < 4; ++v) {
-            float lx = ax[v] * cos(angle) - ay[v] * sin(angle);
-            float ly = ax[v] * sin(angle) + ay[v] * cos(angle);
-            vertices << lx + cx/2 << ly + cy/2 << -0.01f
-                     << armColor.redF() << armColor.greenF() << armColor.blueF() << armColor.alphaF();
-            vertices << lx + cx/2 << ly + cy/2 << 0.01f
+        for (int idx : bodyIndices) {
+            const float along = bodyVerts[idx][0] / hs * armLen / 2 + armLen / 2;
+            const float across = bodyVerts[idx][1] / hs * armW / 2;
+            vertices << along * cos(angle) - across * sin(angle)
+                     << along * sin(angle) + across * cos(angle)
+                     << bodyVerts[idx][2] * 0.5f
                      << armColor.redF() << armColor.greenF() << armColor.blueF() << armColor.alphaF();
         }
     }
@@ -856,7 +845,7 @@ void Drone3DView::drawDrone() {
 
         // Motor RPM affects color intensity
         float rpmNorm = std::min(m_motorRpms[i] / 20000.0f, 1.0f);
-        QColor motorColor(0.8f * rpmNorm, 0.2f + 0.6f * rpmNorm, 0.1f, 1.0f);
+        const QColor motorColor = QColor::fromRgbF(0.8f * rpmNorm, 0.2f + 0.6f * rpmNorm, 0.1f, 1.0f);
 
         // Motor as small cylinder (approximated as box)
         float ms = 0.02f;
@@ -912,6 +901,8 @@ void Drone3DView::drawAxes() {
     model.rotate(m_orientation);
     m_lineProgram->setUniformValue("uModel", model);
 
+    m_droneVao.bind();
+
     // X axis (red)
     m_lineProgram->setUniformValue("uColor", QVector4D(1.0f, 0.0f, 0.0f, 1.0f));
     float xAxis[6] = {0,0,0, 0.5f,0,0};
@@ -945,6 +936,7 @@ void Drone3DView::drawAxes() {
     m_lineProgram->setAttributeBuffer(0, GL_FLOAT, 0, 3, 3 * sizeof(float));
     glDrawArrays(GL_LINES, 0, 2);
     axisVbo.release();
+    m_droneVao.release();
 
     m_lineProgram->release();
 }
@@ -954,7 +946,7 @@ void Drone3DView::updateCamera() {
 
     switch (m_cameraMode) {
         case 0: { // Follow mode
-            QVector3D offset = m_orientation.rotatedVector(QVector3D(0, -m_cameraDistance, m_cameraDistance * 0.5f));
+            QVector3D offset(0, -m_cameraDistance, m_cameraDistance * 0.5f);
             m_cameraPos = m_position + offset;
             m_cameraTarget = m_position;
             break;
@@ -976,7 +968,8 @@ void Drone3DView::updateCamera() {
         }
     }
 
-    m_view.lookAt(m_cameraPos, m_cameraTarget, QVector3D(0, 0, 1));
+    const QVector3D up = m_cameraMode == 1 ? QVector3D(0, 1, 0) : QVector3D(0, 0, 1);
+    m_view.lookAt(m_cameraPos, m_cameraTarget, up);
 }
 
 void Drone3DView::mousePressEvent(QMouseEvent* event) {
@@ -1012,16 +1005,16 @@ TelemetryPlot::TelemetryPlot(QWidget* parent)
     setMinimumSize(400, 200);
 
     // Default series colors
-    m_seriesColors["Position X"] = QColor(1.0f, 0.0f, 0.0f, 1.0f);
-    m_seriesColors["Position Y"] = QColor(0.0f, 1.0f, 0.0f, 1.0f);
-    m_seriesColors["Position Z"] = QColor(0.0f, 0.0f, 1.0f, 1.0f);
-    m_seriesColors["Velocity X"] = QColor(1.0f, 0.5f, 0.0f, 1.0f);
-    m_seriesColors["Velocity Y"] = QColor(0.5f, 0.0f, 1.0f, 1.0f);
-    m_seriesColors["Velocity Z"] = QColor(0.0f, 1.0f, 1.0f, 1.0f);
-    m_seriesColors["Roll"] = QColor(1.0f, 0.0f, 0.0f, 1.0f);
-    m_seriesColors["Pitch"] = QColor(0.0f, 1.0f, 0.0f, 1.0f);
-    m_seriesColors["Yaw"] = QColor(0.0f, 0.0f, 1.0f, 1.0f);
-    m_seriesColors["Battery"] = QColor(1.0f, 1.0f, 0.0f, 1.0f);
+    m_seriesColors["Position X"] = QColor::fromRgbF(1.0f, 0.0f, 0.0f, 1.0f);
+    m_seriesColors["Position Y"] = QColor::fromRgbF(0.0f, 1.0f, 0.0f, 1.0f);
+    m_seriesColors["Position Z"] = QColor::fromRgbF(0.0f, 0.0f, 1.0f, 1.0f);
+    m_seriesColors["Velocity X"] = QColor::fromRgbF(1.0f, 0.5f, 0.0f, 1.0f);
+    m_seriesColors["Velocity Y"] = QColor::fromRgbF(0.5f, 0.0f, 1.0f, 1.0f);
+    m_seriesColors["Velocity Z"] = QColor::fromRgbF(0.0f, 1.0f, 1.0f, 1.0f);
+    m_seriesColors["Roll"] = QColor::fromRgbF(1.0f, 0.0f, 0.0f, 1.0f);
+    m_seriesColors["Pitch"] = QColor::fromRgbF(0.0f, 1.0f, 0.0f, 1.0f);
+    m_seriesColors["Yaw"] = QColor::fromRgbF(0.0f, 0.0f, 1.0f, 1.0f);
+    m_seriesColors["Battery"] = QColor::fromRgbF(1.0f, 1.0f, 0.0f, 1.0f);
 }
 
 TelemetryPlot::~TelemetryPlot() {
@@ -1112,7 +1105,7 @@ void TelemetryPlot::paintGL() {
 
 void TelemetryPlot::drawGrid() {
     QVector<float> vertices;
-    QColor gridColor(0.2f, 0.2f, 0.3f, 1.0f);
+    const QColor gridColor = QColor::fromRgbF(0.2f, 0.2f, 0.3f, 1.0f);
 
     // Vertical grid lines (time)
     for (int i = 0; i <= 10; ++i) {
@@ -1129,7 +1122,7 @@ void TelemetryPlot::drawGrid() {
     }
 
     // Axes
-    QColor axisColor(0.5f, 0.5f, 0.5f, 1.0f);
+    const QColor axisColor = QColor::fromRgbF(0.5f, 0.5f, 0.5f, 1.0f);
     vertices << -m_timeWindow << 0.0f << 0.0f << axisColor.redF() << axisColor.greenF() << axisColor.blueF() << axisColor.alphaF();
     vertices << 0.0f << 0.0f << 0.0f << axisColor.redF() << axisColor.greenF() << axisColor.blueF() << axisColor.alphaF();
     vertices << 0.0f << -1.0f << 0.0f << axisColor.redF() << axisColor.greenF() << axisColor.blueF() << axisColor.alphaF();
@@ -1157,7 +1150,7 @@ void TelemetryPlot::drawSeries() {
         const QVector<DataPoint>& points = it.value();
         if (points.size() < 2) continue;
 
-        QColor color = m_seriesColors.value(name, QColor(1.0f, 1.0f, 1.0f, 1.0f));
+        QColor color = m_seriesColors.value(name, QColor::fromRgbF(1.0f, 1.0f, 1.0f, 1.0f));
 
         QVector<float> vertices;
         for (const DataPoint& p : points) {
@@ -1452,7 +1445,7 @@ void VisualizationWindow::setupLayout() {
         m_motorGauges[i] = new MotorRpmGauge(i, this);
         m_motorGauges[i]->setLabel(QString("M%1").arg(i+1));
         m_motorGauges[i]->setMaxRpm(30000);
-        m_mainLayout->addWidget(m_motorGauges[i], 0, 1 + i);
+        m_mainLayout->addWidget(m_motorGauges[i], 0, 1 + i, 2, 1);
     }
 
     m_batteryTelemetry = new BatteryTelemetry(this);
