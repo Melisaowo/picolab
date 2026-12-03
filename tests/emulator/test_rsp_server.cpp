@@ -9,6 +9,15 @@ class TestRspServer : public QObject {
     Q_OBJECT
 
 private:
+    // The TCP server and test client share an event loop. Wait for a full
+    // framed reply, since the ACK can arrive in a separate read.
+    static bool hasRspReply(QTcpSocket& socket) {
+        const QByteArray pending = socket.peek(socket.bytesAvailable());
+        const auto start = pending.indexOf('$');
+        const auto checksum = pending.indexOf('#', start + 1);
+        return start >= 0 && checksum >= 0 && pending.size() >= checksum + 3;
+    }
+
     // Firmware fixture built from tests/emulator/fixtures/firmware_mvp/ (see CI).
     // Returns an empty string when the fixture has not been built on this machine.
     QString fixtureFirmwarePath() const {
@@ -36,7 +45,7 @@ private slots:
         QTcpSocket socket;
         socket.connectToHost(QHostAddress::LocalHost, testPort);
         QVERIFY(socket.waitForConnected(5000));
-        QTRY_VERIFY_WITH_TIMEOUT(socket.bytesAvailable() > 0, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(hasRspReply(socket), 3000);
         QByteArray response = socket.readAll();
         QVERIFY2(response.startsWith('$'), qPrintable("initial reply was: " + response));
 
@@ -81,13 +90,13 @@ private slots:
         QVERIFY(socket.waitForConnected(5000));
 
         // Read initial stop reply (S05 = SIGTRAP)
-        QVERIFY(socket.waitForReadyRead(2000));
+        QTRY_VERIFY_WITH_TIMEOUT(hasRspReply(socket), 2000);
         QByteArray response = socket.readAll();
         QVERIFY(response.startsWith('$'));
         QVERIFY(response.contains('S')); // Should contain stop reply
 
         socket.disconnectFromHost();
-        QVERIFY(socket.waitForDisconnected(1000));
+        QTRY_COMPARE(socket.state(), QAbstractSocket::UnconnectedState);
 
         emu.stopRspServer();
     }
@@ -106,21 +115,21 @@ private slots:
         QTcpSocket socket;
         socket.connectToHost(QHostAddress::LocalHost, testPort);
         QVERIFY(socket.waitForConnected(5000));
-        socket.waitForReadyRead(2000); // Initial stop reply
+        QTRY_VERIFY_WITH_TIMEOUT(hasRspReply(socket), 2000); // Initial stop reply
         socket.readAll(); // Discard
 
         // Send 'g' command to read all registers
         QByteArray packet = "$g#67"; // 'g' command with checksum
         socket.write(packet);
-        QVERIFY(socket.waitForReadyRead(2000));
+        QTRY_VERIFY_WITH_TIMEOUT(hasRspReply(socket), 2000);
         QByteArray response = socket.readAll();
 
         // Should get register values (17 registers * 8 hex chars = 136 chars)
-        QVERIFY(response.startsWith('$'));
+        QVERIFY2(response.startsWith("+$"), response.constData());
         QVERIFY(response.contains('#'));
 
         socket.disconnectFromHost();
-        QVERIFY(socket.waitForDisconnected(1000));
+        QTRY_COMPARE(socket.state(), QAbstractSocket::UnconnectedState);
 
         emu.stopRspServer();
     }
@@ -139,7 +148,7 @@ private slots:
         QTcpSocket socket;
         socket.connectToHost(QHostAddress::LocalHost, testPort);
         QVERIFY(socket.waitForConnected(5000));
-        socket.waitForReadyRead(2000);
+        QTRY_VERIFY_WITH_TIMEOUT(hasRspReply(socket), 2000);
         socket.readAll(); // Discard initial
 
         // Send 'm' command to read memory at 0x10000000 (flash start), 4 bytes
@@ -152,15 +161,15 @@ private slots:
         packet = "$" + cmd + "#" + QByteArray::number(checksum, 16).rightJustified(2, '0').toUpper();
 
         socket.write(packet);
-        QVERIFY(socket.waitForReadyRead(2000));
+        QTRY_VERIFY_WITH_TIMEOUT(hasRspReply(socket), 2000);
         QByteArray response = socket.readAll();
 
-        QVERIFY(response.startsWith('$'));
+        QVERIFY2(response.startsWith("+$"), response.constData());
         QVERIFY(response.contains('#'));
         // Response should be 8 hex chars (4 bytes) = 00000000 or vector table values
 
         socket.disconnectFromHost();
-        QVERIFY(socket.waitForDisconnected(1000));
+        QTRY_COMPARE(socket.state(), QAbstractSocket::UnconnectedState);
 
         emu.stopRspServer();
     }
@@ -179,7 +188,7 @@ private slots:
         QTcpSocket socket;
         socket.connectToHost(QHostAddress::LocalHost, testPort);
         QVERIFY(socket.waitForConnected(5000));
-        socket.waitForReadyRead(2000);
+        QTRY_VERIFY_WITH_TIMEOUT(hasRspReply(socket), 2000);
         socket.readAll(); // Discard initial
 
         // Send qSupported query
@@ -189,15 +198,15 @@ private slots:
         QByteArray packet = "$" + cmd + "#" + QByteArray::number(checksum, 16).rightJustified(2, '0').toUpper();
 
         socket.write(packet);
-        QVERIFY(socket.waitForReadyRead(2000));
+        QTRY_VERIFY_WITH_TIMEOUT(hasRspReply(socket), 2000);
         QByteArray response = socket.readAll();
 
-        QVERIFY(response.startsWith('$'));
+        QVERIFY2(response.startsWith("+$"), response.constData());
         QVERIFY(response.contains('#'));
         // Should contain supported features like PacketSize, qXfer:features:read+
 
         socket.disconnectFromHost();
-        QVERIFY(socket.waitForDisconnected(1000));
+        QTRY_COMPARE(socket.state(), QAbstractSocket::UnconnectedState);
 
         emu.stopRspServer();
     }
@@ -216,7 +225,7 @@ private slots:
         QTcpSocket socket;
         socket.connectToHost(QHostAddress::LocalHost, testPort);
         QVERIFY(socket.waitForConnected(5000));
-        socket.waitForReadyRead(2000);
+        QTRY_VERIFY_WITH_TIMEOUT(hasRspReply(socket), 2000);
         socket.readAll(); // Discard initial
 
         // Send 's' command to single step
@@ -226,15 +235,15 @@ private slots:
         QByteArray packet = "$" + cmd + "#" + QByteArray::number(checksum, 16).rightJustified(2, '0').toUpper();
 
         socket.write(packet);
-        QVERIFY(socket.waitForReadyRead(5000)); // Step may take a bit
+        QTRY_VERIFY_WITH_TIMEOUT(hasRspReply(socket), 5000);
         QByteArray response = socket.readAll();
 
-        QVERIFY(response.startsWith('$'));
+        QVERIFY2(response.startsWith("+$"), response.constData());
         QVERIFY(response.contains('#'));
         // Should get S05 (SIGTRAP) stop reply
 
         socket.disconnectFromHost();
-        QVERIFY(socket.waitForDisconnected(1000));
+        QTRY_COMPARE(socket.state(), QAbstractSocket::UnconnectedState);
 
         emu.stopRspServer();
     }
@@ -253,7 +262,7 @@ private slots:
         QTcpSocket socket;
         socket.connectToHost(QHostAddress::LocalHost, testPort);
         QVERIFY(socket.waitForConnected(5000));
-        socket.waitForReadyRead(2000);
+        QTRY_VERIFY_WITH_TIMEOUT(hasRspReply(socket), 2000);
         socket.readAll(); // Discard initial
 
         // Set software breakpoint at address 0x10000200 (example address)
@@ -264,10 +273,10 @@ private slots:
         QByteArray packet = "$" + cmd + "#" + QByteArray::number(checksum, 16).rightJustified(2, '0').toUpper();
 
         socket.write(packet);
-        QVERIFY(socket.waitForReadyRead(2000));
+        QTRY_VERIFY_WITH_TIMEOUT(hasRspReply(socket), 2000);
         QByteArray response = socket.readAll();
 
-        QVERIFY(response.startsWith('$'));
+        QVERIFY2(response.startsWith("+$"), response.constData());
         // Should get OK
 
         // Remove breakpoint
@@ -277,14 +286,14 @@ private slots:
         packet = "$" + cmd + "#" + QByteArray::number(checksum, 16).rightJustified(2, '0').toUpper();
 
         socket.write(packet);
-        QVERIFY(socket.waitForReadyRead(2000));
+        QTRY_VERIFY_WITH_TIMEOUT(hasRspReply(socket), 2000);
         response = socket.readAll();
 
-        QVERIFY(response.startsWith('$'));
+        QVERIFY2(response.startsWith("+$"), response.constData());
         // Should get OK
 
         socket.disconnectFromHost();
-        QVERIFY(socket.waitForDisconnected(1000));
+        QTRY_COMPARE(socket.state(), QAbstractSocket::UnconnectedState);
 
         emu.stopRspServer();
     }
