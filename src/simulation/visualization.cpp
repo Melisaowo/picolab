@@ -1,6 +1,5 @@
 #include "visualization.h"
 #include "physics_engine.h"
-#include "firmware_interface.h"
 #include "mavlink_interface.h"
 #include <QOpenGLShaderProgram>
 #include <QOpenGLBuffer>
@@ -1034,6 +1033,14 @@ void TelemetryPlot::addDataPoint(const QString& series, double value) {
     }
 }
 
+void TelemetryPlot::setSampleTime(double time) {
+    if (time < m_maxTime) {
+        m_series.clear();
+    }
+    m_maxTime = time;
+    update();
+}
+
 void TelemetryPlot::setTimeWindow(double seconds) {
     m_timeWindow = seconds;
 }
@@ -1201,10 +1208,8 @@ void TelemetryPlot::drawLegend() {
 // PID Tuning Panel Implementation
 // ============================================================================
 
-PidTuningPanel::PidTuningPanel(MavlinkInterface* mavlink, FirmwareInterface* firmware, QWidget* parent)
-    : QWidget(parent), m_mavlink(mavlink), m_firmware(firmware) {
-    setupUi();
-
+PidTuningPanel::PidTuningPanel(MavlinkInterface* mavlink, QWidget* parent)
+    : QWidget(parent), m_mavlink(mavlink) {
     // Initialize parameter info with ranges
     m_paramInfo["MC_ROLL_P"] = {"MC_ROLL_P", 0.0f, 20.0f, 0.1f};
     m_paramInfo["MC_ROLL_I"] = {"MC_ROLL_I", 0.0f, 5.0f, 0.01f};
@@ -1234,9 +1239,7 @@ PidTuningPanel::PidTuningPanel(MavlinkInterface* mavlink, FirmwareInterface* fir
     m_paramInfo["MPC_THR_MIN"] = {"MPC_THR_MIN", 0.0f, 0.5f, 0.01f};
     m_paramInfo["MPC_THR_MAX"] = {"MPC_THR_MAX", 0.5f, 1.0f, 0.01f};
 
-    m_paramInfo["BAT_N_CELLS"] = {"BAT_N_CELLS", 1.0f, 6.0f, 1.0f};
-    m_paramInfo["BAT_CAPACITY"] = {"BAT_CAPACITY", 100.0f, 10000.0f, 10.0f};
-
+    setupUi();
     refreshFromMavlink();
 }
 
@@ -1252,6 +1255,10 @@ void PidTuningPanel::setupUi() {
     title->setStyleSheet("font-size: 16px; font-weight: bold; color: #ffffff;");
     title->setAlignment(Qt::AlignCenter);
     mainLayout->addWidget(title);
+
+    auto* scope = new QLabel(tr("Tunes the built-in example flight controller."), this);
+    scope->setWordWrap(true);
+    mainLayout->addWidget(scope);
 
     // Scroll area for parameters
     QScrollArea* scrollArea = new QScrollArea(this);
@@ -1272,9 +1279,8 @@ void PidTuningPanel::setupUi() {
     addPidGroup("Rate I (Inner Loop)", {"MC_ROLLRATE_I", "MC_PITCHRATE_I", "MC_YAWRATE_I"}, scrollLayout);
     addPidGroup("Rate D (Inner Loop)", {"MC_ROLLRATE_D", "MC_PITCHRATE_D", "MC_YAWRATE_D"}, scrollLayout);
 
-    // Throttle / Battery
-    addPidGroup("Throttle & Battery", {"MPC_THR_HOVER", "MPC_THR_MIN", "MPC_THR_MAX",
-                                        "BAT_N_CELLS", "BAT_CAPACITY"}, scrollLayout);
+    addPidGroup("Altitude Hold Throttle", {"MPC_THR_HOVER", "MPC_THR_MIN", "MPC_THR_MAX"},
+                scrollLayout);
 
     scrollLayout->addStretch();
     scrollArea->setWidget(scrollContent);
@@ -1282,13 +1288,13 @@ void PidTuningPanel::setupUi() {
 
     // Buttons
     QHBoxLayout* btnLayout = new QHBoxLayout();
-    m_fetchBtn = new QPushButton("Fetch All from FC", this);
-    m_writeBtn = new QPushButton("Write All to FC", this);
+    m_fetchBtn = new QPushButton(tr("Reload Current Values"), this);
+    m_writeBtn = new QPushButton(tr("Apply to Example Sim"), this);
     m_fetchBtn->setStyleSheet("padding: 8px; font-weight: bold;");
     m_writeBtn->setStyleSheet("padding: 8px; font-weight: bold; background-color: #2a7;");
 
-    connect(m_fetchBtn, &QPushButton::clicked, this, &PidTuningPanel::onFetchAllParams);
-    connect(m_writeBtn, &QPushButton::clicked, this, &PidTuningPanel::onWriteAllParams);
+    connect(m_fetchBtn, &QPushButton::clicked, this, &PidTuningPanel::refreshFromMavlink);
+    connect(m_writeBtn, &QPushButton::clicked, this, &PidTuningPanel::applyToSimulation);
 
     btnLayout->addWidget(m_fetchBtn);
     btnLayout->addWidget(m_writeBtn);
@@ -1326,6 +1332,7 @@ void PidTuningPanel::addPidGroup(const QString& title, const QStringList& paramN
 
 QDoubleSpinBox* PidTuningPanel::createSpinBox(const QString& paramName, float min, float max, float step) {
     QDoubleSpinBox* spinBox = new QDoubleSpinBox(this);
+    spinBox->setObjectName(paramName);
     spinBox->setRange(min, max);
     spinBox->setSingleStep(step);
     spinBox->setDecimals(step < 0.01f ? 4 : (step < 0.1f ? 3 : 2));
@@ -1342,9 +1349,6 @@ QDoubleSpinBox* PidTuningPanel::createSpinBox(const QString& paramName, float mi
         "    border: 1px solid #0af;"
         "}"
     );
-
-    connect(spinBox, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
-            this, &PidTuningPanel::onSpinBoxChanged);
 
     return spinBox;
 }
@@ -1363,46 +1367,14 @@ void PidTuningPanel::refreshFromMavlink() {
     }
 }
 
-void PidTuningPanel::onSpinBoxChanged() {
-    QDoubleSpinBox* spinBox = qobject_cast<QDoubleSpinBox*>(sender());
-    if (!spinBox || !m_mavlink) return;
-
-    // Find parameter name
-    QString paramName;
-    for (auto it = m_spinBoxes.begin(); it != m_spinBoxes.end(); ++it) {
-        if (it.value() == spinBox) {
-            paramName = it.key();
-            break;
-        }
-    }
-
-    if (!paramName.isEmpty()) {
-        float value = static_cast<float>(spinBox->value());
-        m_mavlink->setParameter(paramName, value);
-        emit parameterChanged(paramName, value);
-    }
-}
-
-void PidTuningPanel::onFetchAllParams() {
-    if (m_mavlink) {
-        m_mavlink->requestParameterList();
-        // Refresh after a short delay
-        QTimer::singleShot(500, this, &PidTuningPanel::refreshFromMavlink);
-    }
-}
-
-void PidTuningPanel::onWriteAllParams() {
+void PidTuningPanel::applyToSimulation() {
     if (!m_mavlink) return;
 
     for (auto it = m_spinBoxes.begin(); it != m_spinBoxes.end(); ++it) {
-        const QString& name = it.key();
-        float value = static_cast<float>(it.value()->value());
-        m_mavlink->setParameter(name, value);
-    }
-
-    // Also trigger firmware to update its PID controllers
-    if (m_firmware) {
-        m_firmware->updatePidFromParameters();
+        const float value = static_cast<float>(it.value()->value());
+        if (value != m_mavlink->getParameter(it.key())) {
+            m_mavlink->setParameter(it.key(), value);
+        }
     }
 }
 
@@ -1412,17 +1384,15 @@ void PidTuningPanel::onWriteAllParams() {
 
 VisualizationWindow::VisualizationWindow(physics::PhysicsEngine* physicsEngine,
                                          MavlinkInterface* mavlinkInterface,
-                                         FirmwareInterface* firmwareInterface,
                                          QWidget* parent)
     : QWidget(parent),
       m_physicsEngine(physicsEngine),
-      m_mavlinkInterface(mavlinkInterface),
-      m_firmwareInterface(firmwareInterface) {
-    setWindowTitle("PicoLab Drone Simulator - Visualization");
+      m_mavlinkInterface(mavlinkInterface) {
     resize(1400, 900);
 
     setupLayout();
     setupPidTuningPanel();
+    setFirmwareMode(false);
 
     m_updateTimer = new QTimer(this);
     connect(m_updateTimer, &QTimer::timeout, this, &VisualizationWindow::onPhysicsUpdate);
@@ -1475,11 +1445,29 @@ void VisualizationWindow::setupLayout() {
 
 void VisualizationWindow::setupPidTuningPanel() {
     if (m_mavlinkInterface) {
-        m_pidTuningPanel = new PidTuningPanel(m_mavlinkInterface, m_firmwareInterface, this);
+        m_pidTuningPanel = new PidTuningPanel(m_mavlinkInterface, this);
         m_mainLayout->addWidget(m_pidTuningPanel, 0, 6, 5, 1);
-        m_mainLayout->setColumnStretch(6, 0);  // Fixed width for PID panel
-        m_mainLayout->setColumnMinimumWidth(6, 350);
+        m_pidTuningPanel->setMinimumWidth(350);
     }
+}
+
+void VisualizationWindow::setFirmwareMode(bool enabled) {
+    setWindowTitle(enabled ? tr("Flight Monitor - Project Firmware")
+                           : tr("Flight Monitor - Example PID Simulation"));
+    if (m_pidTuningPanel) {
+        m_pidTuningPanel->setVisible(!enabled);
+    }
+}
+
+void VisualizationWindow::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    onPhysicsUpdate();
+    start();
+}
+
+void VisualizationWindow::hideEvent(QHideEvent* event) {
+    stop();
+    QWidget::hideEvent(event);
 }
 
 void VisualizationWindow::start(int updateRateHz) {
@@ -1497,7 +1485,6 @@ void VisualizationWindow::onPhysicsUpdate() {
 
     // Get physics state
     auto state = m_physicsEngine->state();
-    (void)m_physicsEngine->getImuReading();  // Available for future IMU visualization
     auto battery = m_physicsEngine->getBatteryState();
     auto motorRpms = m_physicsEngine->getMotorRpms();
 
@@ -1518,8 +1505,9 @@ void VisualizationWindow::onPhysicsUpdate() {
     m_drone3DView->setState(state.position, state.orientation, rpmArray);
 
     // Add telemetry data points (normalize for plotting)
-    double simTime = state.time;
-    m_maxTime = simTime;  // Update max time for plot window
+    if (state.time == m_lastSampleTime) return;
+    m_lastSampleTime = state.time;
+    m_telemetryPlot->setSampleTime(state.time);
 
     m_telemetryPlot->addDataPoint("Position X", state.position.x() / 10.0);
     m_telemetryPlot->addDataPoint("Position Y", state.position.y() / 10.0);
@@ -1530,9 +1518,9 @@ void VisualizationWindow::onPhysicsUpdate() {
 
     // Extract Euler angles for attitude plot
     QVector3D euler = state.orientation.toEulerAngles();
-    m_telemetryPlot->addDataPoint("Roll", euler.x() / M_PI);
-    m_telemetryPlot->addDataPoint("Pitch", euler.y() / M_PI);
-    m_telemetryPlot->addDataPoint("Yaw", euler.z() / M_PI);
+    m_telemetryPlot->addDataPoint("Roll", euler.x() / 180.0);
+    m_telemetryPlot->addDataPoint("Pitch", euler.y() / 180.0);
+    m_telemetryPlot->addDataPoint("Yaw", euler.z() / 180.0);
     m_telemetryPlot->addDataPoint("Battery", battery.soc * 2.0 - 1.0);  // Map 0..1 to -1..1
 }
 

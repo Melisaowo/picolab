@@ -1,72 +1,16 @@
-# Security Policy
+# Security policy
 
-## Reporting a Vulnerability
+Report vulnerabilities privately through the repository's **Security → Report a vulnerability** flow. Include the affected version, what the issue exposes or changes, and a minimal reproduction. Keep credentials and unrelated project data out of the report. [Private vulnerability reporting](https://github.com/Melisaowo/picolab/security/advisories/new)
 
-**Please do not open public issues for security vulnerabilities.**
+## Supported releases
 
-Use **GitHub Private Vulnerability Reporting**:
-1. Go to the **Security** tab of this repository
-2. Click **"Report a vulnerability"**
-3. Fill in the details
+The latest release receives security fixes. The previous release is eligible for critical fixes. See [GitHub Releases](https://github.com/Melisaowo/picolab/releases) for published versions.
 
-We will acknowledge receipt within 7 days and work on a fix.
+## Trust boundaries
 
----
+- Build trusted projects with trusted SDK and toolchain installations. CMake projects can execute commands as the user running PicoLab.
+- The optional GDB server listens on TCP, by default on port 3333. It has no debugger authentication and can bind to all interfaces. Enable it on a trusted or isolated network and stop it when finished.
+- The Pico W quadcopter example uses a WPA2 access point and a local HTTP control page. Give it a unique passphrase and keep the configured source and compiled firmware private. Anyone permitted on that network should be treated as trusted.
+- Third-party vulnerabilities in Qt, the Pico SDK, or toolchains should also be reported to the relevant upstream project.
 
-## Supported Versions
-
-| Version | Supported |
-|---------|-----------|
-| Latest release | ✅ Yes |
-| Previous release | ⚠️ Critical fixes only |
-| Older | ❌ No |
-
----
-
-## Security Considerations
-
-### What PicoLab Does
-- Reads/writes local project files (user-controlled)
-- Executes build tools (CMake, Ninja, ARM GCC) in user-specified directories
-- Communicates with Pico hardware via USB (picotool, UF2 drag-and-drop)
-- Opens serial ports for monitoring (user-initiated)
-
-### What PicoLab Does NOT Do
-- No network listeners / servers
-- No automatic code execution from untrusted sources
-- No plugin system that loads arbitrary code
-- No eval/interpret of user data as code
-
-### Threat Model
-| Threat | Mitigation |
-|--------|------------|
-| Malicious project file | Projects are plain CMake + source; review before building |
-| Supply chain (dependencies) | Pinned Qt, CMake, Ninja versions; Pico SDK user-provided |
-| USB device spoofing | picotool verifies device; UF2 only writes to RPI-RP2 volume |
-| Path traversal | Paths normalized via `QDir::cleanPath` |
-
----
-
-## Disclosure Timeline
-
-1. **Day 0**: Vulnerability reported privately
-2. **Day 1–7**: Acknowledgment + initial assessment
-3. **Day 7–30**: Fix development + testing
-4. **Day 30–60**: Release patched version + public advisory (CVE if applicable)
-5. **Ongoing**: Backport to supported versions
-
----
-
-## Scope
-
-This policy covers the PicoLab application code in this repository. It does **not** cover:
-- Pico SDK (report to raspberrypi/pico-sdk)
-- Qt framework (report to The Qt Company)
-- ARM GCC toolchain (report to ARM)
-- Your operating system / hardware
-
----
-
-## Contact
-
-For questions about this policy, open a GitHub Discussion or use the Security tab.
+For general project issues, use the [issue tracker](https://github.com/Melisaowo/picolab/issues).

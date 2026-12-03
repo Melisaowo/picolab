@@ -49,6 +49,7 @@ Editor* EditorManager::openFile(const QString& filePath) {
 
     Editor* editor = createEditor();
     if (editor->openFile(filePath)) {
+        setCurrentEditor(editor);
         return editor;
     } else {
         closeEditor(editor);
@@ -63,6 +64,7 @@ void EditorManager::closeEditor(Editor* editor) {
     for (auto it = m_editors.begin(); it != m_editors.end(); ++it) {
         if (it->get() == editor) {
             bool wasCurrent = (m_currentEditor == editor);
+            auto closingEditor = std::move(*it);
             m_editors.erase(it);
 
             if (wasCurrent) {

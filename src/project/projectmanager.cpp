@@ -59,12 +59,12 @@ Project* ProjectManager::createProjectFromWizard(const CreateProjectParams& para
     const QString projectDir = params.path + "/" + params.name;
 
     // Resolve the template first so an unknown id leaves nothing behind
-    const ProjectTemplate* selected = nullptr;
+    std::unique_ptr<ProjectTemplate> selected;
     if (!params.templateId.isEmpty()) {
         auto templates = ProjectTemplate::builtInTemplates();
-        for (const auto& tmpl : templates) {
+        for (auto& tmpl : templates) {
             if (tmpl->info().id == params.templateId) {
-                selected = tmpl.get();
+                selected = std::move(tmpl);
                 break;
             }
         }

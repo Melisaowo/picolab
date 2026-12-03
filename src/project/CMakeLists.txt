@@ -14,7 +14,9 @@ set(PROJECT_HEADERS
     projectsettings.h
 )
 
-add_library(PicoLabProject STATIC ${PROJECT_SOURCES} ${PROJECT_HEADERS})
+qt6_add_resources(PROJECT_RESOURCES quadtemplates.qrc)
+
+add_library(PicoLabProject STATIC ${PROJECT_SOURCES} ${PROJECT_HEADERS} ${PROJECT_RESOURCES})
 
 target_link_libraries(PicoLabProject PUBLIC
     PicoLabCore

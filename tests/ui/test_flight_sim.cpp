@@ -5,6 +5,9 @@
 #include <QAction>
 #include <QApplication>
 #include <QDir>
+#include <QDoubleSpinBox>
+#include <QLineEdit>
+#include <QPushButton>
 #include <QSignalSpy>
 
 #include "mainwindow.h"
@@ -14,6 +17,7 @@
 #include "physics_engine.h"
 #include "firmware_interface.h"
 #include "mavlink_interface.h"
+#include "visualization.h"
 
 using namespace picolab;
 
@@ -81,6 +85,49 @@ private slots:
         QTest::qWait(150);
         simRunAction->trigger();
         QVERIFY(!simRunAction->isChecked());
+    }
+
+    void testExamplePidPanelEditsAndAppliesGains() {
+        simulation::MavlinkInterface mavlink;
+        simulation::PidTuningPanel panel(&mavlink);
+        auto* gain = panel.findChild<QDoubleSpinBox*>("MC_ROLL_P");
+        QVERIFY(gain);
+        QCOMPARE(gain->value(), 6.0);
+
+        auto* editor = gain->findChild<QLineEdit*>();
+        QVERIFY(editor);
+        editor->selectAll();
+        QTest::keyClicks(editor, "7");
+        QCOMPARE(gain->value(), 7.0);
+        QCOMPARE(mavlink.getParameter("MC_ROLL_P"), 6.0f);
+
+        const auto buttons = panel.findChildren<QPushButton*>();
+        QCOMPARE(buttons.size(), 2);
+        buttons.at(1)->click();
+        QCOMPARE(mavlink.getParameter("MC_ROLL_P"), 7.0f);
+
+        gain->setValue(8.0);
+        buttons.at(0)->click();
+        QCOMPARE(gain->value(), 7.0);
+    }
+
+    void testFlightMonitorDisplaysMotorRpm() {
+        physics::PhysicsEngine engine;
+        engine.initialize({}, {});
+        simulation::VisualizationWindow monitor(&engine);
+        monitor.setFirmwareMode(true);
+        QVERIFY(monitor.windowTitle().contains("Project Firmware"));
+
+        physics::ControlInputs inputs;
+        inputs.motorCmds[0] = 0.5;
+        engine.step(0.002, inputs);
+        const auto gauges = monitor.findChildren<simulation::MotorRpmGauge*>();
+        QCOMPARE(gauges.size(), 4);
+        QVERIFY(engine.getMotorRpms()[0] > 0.0);
+        monitor.start();
+        QTRY_COMPARE(gauges.front()->rpm(), float(engine.getMotorRpms()[0]));
+        monitor.stop();
+        QCOMPARE(gauges.back()->rpm(), 0.0f);
     }
 };
 

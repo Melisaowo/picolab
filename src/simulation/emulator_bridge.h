@@ -15,9 +15,7 @@ namespace simulation {
 // Bridges the RP2040 emulator to the quadcopter physics engine - the spec's
 // flight-controller feedback loop:
 //   physics state -> MPU6050 model (user firmware reads it over I2C)
-//   user firmware PWM outputs (ESCs) -> physics motor commands
-// Both directions are real emulator peripheral activity: the firmware's sensor
-// reads and motor writes go through the emulated I2C and PWM peripherals.
+//   user firmware PWM or bit-banged DShot600 outputs -> physics motor commands
 class EmulatorBridge : public QObject {
     Q_OBJECT
 
@@ -31,6 +29,8 @@ public:
     EmulatorBridge(Emulator* emulator, physics::PhysicsEngine* physics,
                    QObject* parent = nullptr);
 
+    void step(uint32_t maxCycles);
+
     void setMotorPwmMapping(const std::array<MotorPwm, 4>& mapping);
     std::array<MotorPwm, 4> motorPwmMapping() const { return m_motors; }
 
@@ -42,15 +42,26 @@ public:
     // (accel m/s^2 -> g -> LSB, gyro rad/s -> deg/s -> LSB)
     void updateImu();
 
-    // Read the firmware's PWM outputs as physics motor commands (0..1)
+    // Read the firmware's ESC outputs as physics motor commands (0..1)
     physics::ControlInputs readMotorCommands() const;
 
 private:
     static int16_t toLsb(double value, double scale);
+    void captureDshotEdge(int pin, bool high);
+
+    struct DshotInput {
+        uint64_t rise = 0;
+        uint64_t lastFrame = 0;
+        uint16_t frame = 0;
+        int bits = 0;
+        bool high = false;
+        double command = 0.0;
+    };
 
     Emulator* m_emulator = nullptr;
     physics::PhysicsEngine* m_physics = nullptr;
     std::array<MotorPwm, 4> m_motors{};
+    std::array<DshotInput, 4> m_dshot{};
     float m_accelLsbPerG = 16384.0f;  // +-2g range
     float m_gyroLsbPerDps = 131.0f;   // +-250 dps range
 };

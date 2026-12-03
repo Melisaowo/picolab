@@ -30,7 +30,7 @@ ProjectExplorer::~ProjectExplorer() = default;
 
 void ProjectExplorer::setupModel() {
     m_model = new QFileSystemModel(this);
-    m_model->setFilter(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden);
+    m_model->setFilter(QDir::AllEntries | QDir::AllDirs | QDir::NoDotAndDotDot | QDir::Hidden);
     m_model->setNameFilterDisables(false);
     setModel(m_model);
 
@@ -112,6 +112,7 @@ void ProjectExplorer::onDoubleClicked(const QModelIndex& index) {
 void ProjectExplorer::onCustomContextMenu(const QPoint& pos) {
     QModelIndex index = indexAt(pos);
     bool hasSelection = index.isValid();
+    if (hasSelection) setCurrentIndex(index);
 
     m_openAction->setEnabled(hasSelection && m_model->fileInfo(index).isFile());
     m_newFileAction->setEnabled(hasSelection);

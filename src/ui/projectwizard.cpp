@@ -418,6 +418,15 @@ BoardSelectionPage::BoardSelectionPage(ProjectWizard* wizard)
     registerField("boardType", this, "boardType", SIGNAL(boardTypeChanged()));
 }
 
+void BoardSelectionPage::initializePage() {
+    const bool requiresPicoW = field("templateId").toString() == QLatin1String("quad_wifi");
+    auto* combo = m_wizard->m_boardCombo;
+    if (requiresPicoW) {
+        combo->setCurrentIndex(combo->findData(QStringLiteral("pico_w")));
+    }
+    combo->setEnabled(!requiresPicoW);
+}
+
 void BoardSelectionPage::onBoardChanged(int index) {
     Q_UNUSED(index);
     QString boardId = m_wizard->m_boardCombo->currentData().toString();

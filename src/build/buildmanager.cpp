@@ -54,8 +54,8 @@ void BuildManager::build(Project* project, BuildAction action) {
         return;
     }
 
-    m_currentProject = project;
-    m_currentAction = action;
+    m_activeBuildDir = m_buildDir.isEmpty() ? project->buildDir() : m_buildDir;
+    m_activeBuildTarget = project->activeBuildTarget();
     m_status = BuildStatus::Configuring;
     m_lastResult = BuildResult();
     m_lastResult.status = BuildStatus::Configuring;
@@ -94,8 +94,8 @@ void BuildManager::setBuildDirectory(const QString& dir) {
 }
 
 QString BuildManager::buildDirectory() const {
+    if (!m_activeBuildDir.isEmpty()) return m_activeBuildDir;
     if (!m_buildDir.isEmpty()) return m_buildDir;
-    if (m_currentProject) return m_currentProject->buildDir();
     return Paths::buildsDir();
 }
 
@@ -247,10 +247,15 @@ QString BuildManager::generateCMakeCommand(Project* project, BuildAction action)
     }
 
     // ARM GCC toolchain
-    args << "-DCMAKE_C_COMPILER=" + m_armGccPath;
+    const auto compilerPath = [](const QString& name) {
+        const QString resolved = QStandardPaths::findExecutable(name);
+        QString path = resolved.isEmpty() ? name : resolved;
+        return "'" + path.replace("'", "'\\''") + "'";
+    };
+    args << "-DCMAKE_C_COMPILER=" + compilerPath(m_armGccPath);
     QString cxxCompiler = m_armGccPath;
     cxxCompiler.replace("gcc", "g++");
-    args << "-DCMAKE_CXX_COMPILER=" + cxxCompiler;
+    args << "-DCMAKE_CXX_COMPILER=" + compilerPath(cxxCompiler);
 
     // Custom args
     for (const QString& arg : m_cmakeArgs) {
@@ -296,8 +301,8 @@ void BuildManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
     m_lastResult.durationMs = 0; // Would track from start time
 
     // Collect artifacts
-    if (m_currentProject) {
-        QString targetName = m_currentProject->activeBuildTarget();
+    if (!m_activeBuildDir.isEmpty()) {
+        const QString targetName = m_activeBuildTarget;
         if (!targetName.isEmpty()) {
             QString elf = findElfFile(targetName);
             QString uf2 = findUf2File(targetName);
@@ -306,6 +311,9 @@ void BuildManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
         }
         m_lastResult.artifacts += findAllArtifacts();
     }
+
+    m_activeBuildDir.clear();
+    m_activeBuildTarget.clear();
 
     if (exitStatus == QProcess::NormalExit && exitCode == 0) {
         m_status = BuildStatus::Success;
@@ -319,8 +327,6 @@ void BuildManager::onProcessFinished(int exitCode, QProcess::ExitStatus exitStat
 
     emit statusChanged(m_status);
     emit buildFinished(m_lastResult);
-
-    m_currentProject = nullptr;
 }
 
 void BuildManager::onProcessError(const QString& error) {

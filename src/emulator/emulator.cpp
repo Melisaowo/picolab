@@ -33,6 +33,24 @@ std::ostream& emuTrace() {
     static std::ostream nullStream(nullptr);
     return emulatorLog().isDebugEnabled() ? std::cout : nullStream;
 }
+
+template<typename Peripheral>
+bool writeAtomicRegister(Peripheral* peripheral, uint32_t relative, uint32_t value) {
+    if (!peripheral) return false;
+    const uint32_t offset = relative & 0xFFF;
+    const uint32_t operation = relative >> 12;
+    if (operation != 0) {
+        uint32_t current = 0;
+        if (!peripheral->readRegister(offset, current)) return false;
+        switch (operation) {
+            case 1: value = current ^ value; break;
+            case 2: value = current | value; break;
+            case 3: value = current & ~value; break;
+            default: return false;
+        }
+    }
+    return peripheral->writeRegister(offset, value);
+}
 } // namespace
 
 namespace picolab {
@@ -163,6 +181,8 @@ public:
         }
         regs.r[15] = lr;
     }
+
+    uint32_t sioSpinlocks = 0;
 
     // SIO hardware divider state
     uint32_t sioDividend = 0x6; // Bits 1 and 2 set = hardware divider available + present (checked by Pico SDK __aeabi_uidiv wrapper)
@@ -416,10 +436,10 @@ public:
         };
         memory->addRegion(adcRegion);
 
-        // PWM (0x1000 bytes at 0x40050000)
+        // PWM register page and its three atomic alias pages
         Memory::Region pwmRegion;
         pwmRegion.start = 0x40050000;
-        pwmRegion.size = 0x1000;
+        pwmRegion.size = 0x4000;
         pwmRegion.type = Memory::RegionType::Peripheral;
         pwmRegion.readable = true;
         pwmRegion.writable = true;
@@ -666,10 +686,10 @@ public:
         };
         memory->addRegion(ppbRegion);
 
-        // Add SIO (0x100 bytes at 0xD0000000) - hardware divider, CPU control, etc.
+        // SIO GPIO, divider and spinlock registers.
         Memory::Region sioRegion;
         sioRegion.start = 0xD0000000;
-        sioRegion.size = 0x100;
+        sioRegion.size = 0x180;
         sioRegion.type = Memory::RegionType::Peripheral;
         sioRegion.readable = true;
         sioRegion.writable = true;
@@ -879,7 +899,7 @@ public:
                     // So timer advances 1 microsecond per 125 CPU cycles.
                     // The callback is invoked once per CPU cycle with a delta of
                     // 1, so accumulate until a whole microsecond has elapsed.
-                    static const uint64_t CYCLES_PER_TIMER_TICK = 125;
+                    constexpr uint64_t CYCLES_PER_TIMER_TICK = Emulator::ClockFrequencyHz / 1'000'000;
                     timerCycleAccum += cycles;
                     if (timerCycleAccum >= CYCLES_PER_TIMER_TICK) {
                         uint64_t ticks = timerCycleAccum / CYCLES_PER_TIMER_TICK;
@@ -895,11 +915,10 @@ public:
             // executeRomFunction().
             cpu->setPcCallback([this](uint32_t pc, Cpu::Registers& regs) -> bool {
                 const uint32_t p = pc & ~1u;
-                const uint32_t romBase = (p >= 0x10000000u) ? 0x10000000u : 0x00000000u;
                 const uint32_t lr = (regs.r[14] & ~1u) | 1u;
 
                 // rom_table_lookup(table=r0, code=r1) -> function pointer in r0
-                if (p == romBase + kRomLookupStub) {
+                if (p == kRomLookupStub) {
                     const uint32_t code = regs.r[1] & 0xFFFFu;
                     regs.r[0] = 0;
                     for (uint32_t i = 0; i < kRomFnCount; ++i) {
@@ -913,8 +932,8 @@ public:
                 }
 
                 // ROM function stubs: AAPCS arguments in r0-r3, return via LR
-                if (p >= romBase + kRomStubBase && p < romBase + kRomStubBase + 4u * kRomFnCount) {
-                    executeRomFunction((p - romBase - kRomStubBase) / 4u, regs, lr);
+                if (p >= kRomStubBase && p < kRomStubBase + 4u * kRomFnCount) {
+                    executeRomFunction((p - kRomStubBase) / 4u, regs, lr);
                     return true;
                 }
                 return false;
@@ -1296,20 +1315,12 @@ public:
             }
         }
 
-        // Clocks at 0x40008000 (registers up to CLK_INTS at 0xC4)
-        if (addr >= 0x40008000 && addr < 0x40008000 + 0x100) {
-            uint32_t offset = addr - 0x40008000;
-            if (clocksPeripheral && clocksPeripheral->writeRegister(offset, value)) {
-                return true;
-            }
+        // The Pico SDK switches clock muxes and releases resets through atomic aliases.
+        if (addr >= 0x40008000 && addr < 0x4000C000) {
+            if (writeAtomicRegister(clocksPeripheral.get(), addr - 0x40008000, value)) return true;
         }
-
-        // Resets at 0x4000C000
-        if (addr >= 0x4000C000 && addr < 0x4000C000 + 0x10) {
-            uint32_t offset = addr - 0x4000C000;
-            if (resetsPeripheral && resetsPeripheral->writeRegister(offset, value)) {
-                return true;
-            }
+        if (addr >= 0x4000C000 && addr < 0x40010000) {
+            if (writeAtomicRegister(resetsPeripheral.get(), addr - 0x4000C000, value)) return true;
         }
 
         // PLL_SYS (0x40028000) / PLL_USB (0x4002C000) / XOSC (0x40024000):
@@ -1585,33 +1596,6 @@ public:
         uint32_t offset = addr - 0xD0000000;
         uint32_t value = 0;
 
-        // SIO register map:
-        // 0x000: GPIO_IN
-        // 0x004: GPIO_OUT
-        // 0x008: GPIO_OE
-        // 0x00C: GPIO_HI
-        // 0x010: GPIO_CLR
-        // 0x014: GPIO_XOR
-        // 0x018: GPIO_IN_SYNC
-        // 0x01C: GPIO_IN_SAMPLE
-        // 0x020-0x03C: GPIO_HI0-GPIO_HI14 (bit-set for OUT)
-        // 0x040-0x05C: GPIO_CLR0-GPIO_CLR14 (bit-clear for OUT)
-        // 0x060: SW_DIVIDEND (dividend for software div)
-        // 0x064: SW_DIVISOR (divisor for software div)
-        // 0x070: SW_QUOTIENT (quotient result)
-        // 0x074: SW_REMAINDER (remainder result)
-        // 0x078: UDIVIDEND (hardware divider dividend)
-        // 0x07C: UDIVISOR (hardware divider divisor)
-        // 0x080: UQUOTIENT (hardware divider quotient)
-        // 0x084: UREMAINDER (hardware divider remainder)
-        // 0x088: INTR0 (interrupt status)
-        // 0x08C: INTR1
-        // 0x090: INTE0 (interrupt enable)
-        // 0x094: INTE1
-        // 0x098: INTF0 (interrupt force)
-        // 0x09C: INTF1
-        // 0x0A0: CPU_ID
-
         if (gpioPeripheral) {
             // Delegate all SIO GPIO register reads to the GPIO peripheral
             uint32_t gpioValue = 0;
@@ -1642,6 +1626,10 @@ public:
         } else if (offset == 0xA0) {
             // CPU_ID: 0 for core 0, 1 for core 1
             value = 0;
+        } else if (offset >= 0x100 && offset < 0x180) {
+            const uint32_t lock = 1u << ((offset - 0x100) / 4);
+            value = lock & ~sioSpinlocks;
+            sioSpinlocks |= lock;
         }
 
         if (size >= 4) {
@@ -1664,27 +1652,13 @@ public:
         } else {
             value = *data;
         }
-
-        // SIO register map for writes:
-        // 0x004: GPIO_OUT (write sets output)
-        // 0x00C: GPIO_HI (bit-set alias for GPIO_OUT)
-        // 0x010: GPIO_CLR (bit-clear alias for GPIO_OUT)
-        // 0x014: GPIO_XOR (bit-xor alias for GPIO_OUT)
-        // 0x020-0x03C: GPIO_HI0-GPIO_HI14 (per-bit set)
-        // 0x040-0x05C: GPIO_CLR0-GPIO_CLR14 (per-bit clear)
-        // 0x060: SW_DIVIDEND
-        // 0x064: SW_DIVISOR (triggers division)
-        // 0x078: UDIVIDEND (sets busy flag)
-        // 0x07C: UDIVISOR (triggers division)
-        // 0x090: INTE0 (interrupt enable)
-        // 0x094: INTE1
-        // 0x098: INTF0 (interrupt force)
-        // 0x09C: INTF1
+        if (offset >= 0x100 && offset < 0x180) {
+            sioSpinlocks &= ~(1u << ((offset - 0x100) / 4));
+            return true;
+        }
 
         if (gpioPeripheral) {
             // Delegate all SIO GPIO register writes to the GPIO peripheral
-            // The GPIO peripheral handles: GPIO_OUT, GPIO_HI, GPIO_CLR, GPIO_XOR,
-            // GPIO_OE_SET, GPIO_OE_CLR, GPIO_HI_SET, GPIO_HI_CLR, GPIO_HI0-14, GPIO_CLR0-14
             gpioPeripheral->writeRegister(addr, value);
         }
 
@@ -1866,7 +1840,7 @@ public:
     bool handlePwmRead(uint32_t addr, uint8_t* data, size_t size) {
         if (!pwmPeripheral) return false;
         uint32_t value = 0;
-        bool result = pwmPeripheral->readRegister(addr - 0x40050000, value);
+        bool result = pwmPeripheral->readRegister((addr - Pwm::PWM_BASE) & 0xFFF, value);
         if (result && size >= 4) {
             *reinterpret_cast<uint32_t*>(data) = value;
         }
@@ -1883,7 +1857,7 @@ public:
         } else {
             value = *data;
         }
-        return pwmPeripheral->writeRegister(addr - 0x40050000, value);
+        return writeAtomicRegister(pwmPeripheral.get(), addr - Pwm::PWM_BASE, value);
     }
 
     // DMA handlers
@@ -1969,8 +1943,7 @@ bool Emulator::loadFirmware(const QString& elfPath) {
     // SDK's rom_func_lookup() calls resolve instead of jumping into stage2 bytes
     m_impl->setupBootRom();
 
-    // Reset CPU (loads vector table for SP from address 0/4 via flash alias)
-    m_impl->cpu->reset();
+    reset();
 
     // For Pico SDK firmware, the ELF entry point is the boot2 entry point which jumps to bootrom.
     // We need to jump to the application reset handler instead.
@@ -2070,8 +2043,6 @@ void Emulator::start() {
     if (m_impl->state == State::Running) return;
     m_impl->state = State::Running;
     m_impl->lastError.clear();
-    // Reset cycle counter so timer peripheral starts at 0 when firmware begins execution
-    m_impl->cpu->resetCycleCount();
     LOG_INFO_F("Emulator started, PC=0x%08X", m_impl->cpu->pc());
     emit stateChanged(m_impl->state);
 }
@@ -2108,6 +2079,9 @@ void Emulator::reset() {
     if (m_impl->i2cPeripheral) {
         m_impl->i2cPeripheral->reset();
     }
+    if (m_impl->i2c1Peripheral) {
+        m_impl->i2c1Peripheral->reset();
+    }
     if (m_impl->clocksPeripheral) {
         m_impl->clocksPeripheral->reset();
     }
@@ -2120,6 +2094,14 @@ void Emulator::reset() {
     if (m_impl->uartPeripheral) {
         m_impl->uartPeripheral->reset();
     }
+    if (m_impl->pwmPeripheral) {
+        m_impl->pwmPeripheral->reset();
+    }
+    if (m_impl->timerPeripheral) {
+        m_impl->timerPeripheral->reset();
+    }
+    m_impl->timerCycleAccum = 0;
+    m_impl->sioSpinlocks = 0;
     LOG_INFO("Emulator reset");
     emit stateChanged(m_impl->state);
 }

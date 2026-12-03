@@ -21,7 +21,6 @@ void Gpio::reset() {
     m_irqEnabled = 0;
     m_irqFlags = 0;
     m_sioCpuid = 0;
-    m_sioGpioIn = 0;
     m_sioGpioOut = 0;
     m_sioGpioDir = 0;
     m_sioDividend = 0x6;
@@ -32,22 +31,25 @@ void Gpio::reset() {
     m_sioSwDivisor = 1;
     m_sioSwQuotient = 0;
     m_sioSwRemainder = 0;
-    updateSioGpioIn();
     updateSioGpioOut();
     updateSioGpioDir();
 }
 
-void Gpio::updateSioGpioIn() {
-    m_sioGpioIn = 0;
-    for (size_t i = 0; i < static_cast<size_t>(NUM_PINS); ++i) {
-        if (m_pins[i].inputValue) {
-            m_sioGpioIn |= (1u << i);
-        }
-    }
-}
-
 void Gpio::updateSioGpioOut() {
     m_sioGpioOut = m_out;
+}
+
+void Gpio::setSioOutput(uint32_t value) {
+    const uint32_t next = value & ((1u << NUM_PINS) - 1);
+    const uint32_t changed = next ^ m_out;
+    m_out = next;
+    updateSioGpioOut();
+    for (int pin = 0; pin < NUM_PINS; ++pin) {
+        if (!(changed & (1u << pin))) continue;
+        const bool high = (next >> pin) & 1u;
+        m_pins[size_t(pin)].outputValue = high;
+        emit pinChanged(pin, high);
+    }
 }
 
 void Gpio::updateSioGpioDir() {
@@ -87,7 +89,6 @@ void Gpio::setPull(int pin, Pull pull) {
 void Gpio::setInputEnabled(int pin, bool enabled) {
     if (pin < 0 || pin >= NUM_PINS) return;
     m_pins[pin].inputEnabled = enabled;
-    updateSioGpioIn();
 }
 
 void Gpio::setOutputEnabled(int pin, bool enabled) {
@@ -106,13 +107,14 @@ void Gpio::write(int pin, bool value) {
     // Loop-back: the level driving the pad is what its input path observes
     m_pins[pin].inputValue = value;
     updateSioGpioOut();
-    updateSioGpioIn();
     emit pinChanged(pin, value);
 }
 
 bool Gpio::read(int pin) const {
     if (pin < 0 || pin >= NUM_PINS) return false;
-    return m_pins[pin].inputValue;
+    const auto& state = m_pins[size_t(pin)];
+    return state.function == Function::SIO && state.outputEnabled
+        ? state.outputValue : state.inputValue;
 }
 
 void Gpio::writeMasked(uint32_t mask, uint32_t values) {
@@ -125,15 +127,13 @@ void Gpio::writeMasked(uint32_t mask, uint32_t values) {
         }
     }
     updateSioGpioOut();
-    updateSioGpioIn();
 }
 
 uint32_t Gpio::readMasked(uint32_t mask) const {
     uint32_t result = 0;
-    for (size_t i = 0; i < static_cast<size_t>(NUM_PINS); ++i) {
-        if (mask & (1u << i)) {
-            result |= (m_pins[i].inputValue ? (1u << i) : 0);
-        }
+    for (int pin = 0; pin < NUM_PINS; ++pin) {
+        const uint32_t bit = 1u << pin;
+        if ((mask & bit) && read(pin)) result |= bit;
     }
     return result;
 }
@@ -171,14 +171,14 @@ const std::array<Gpio::PinState, Gpio::NUM_PINS>& Gpio::allPins() const {
 // SIO Register Offsets
 static constexpr uint32_t SIO_CPUID       = 0x00;
 static constexpr uint32_t SIO_GPIOIN      = 0x04;
-static constexpr uint32_t SIO_GPIOOUT     = 0x08;
-static constexpr uint32_t SIO_GPIOOUTSET  = 0x0C;
-static constexpr uint32_t SIO_GPIOOUTCLR  = 0x10;
-static constexpr uint32_t SIO_GPIOOUTXOR  = 0x14;
-static constexpr uint32_t SIO_GPIODIR     = 0x18;
-static constexpr uint32_t SIO_GPIODIRSET  = 0x1C;
-static constexpr uint32_t SIO_GPIODIRCLR  = 0x20;
-static constexpr uint32_t SIO_GPIODIRXOR  = 0x24;
+static constexpr uint32_t SIO_GPIOOUT     = 0x10;
+static constexpr uint32_t SIO_GPIOOUTSET  = 0x14;
+static constexpr uint32_t SIO_GPIOOUTCLR  = 0x18;
+static constexpr uint32_t SIO_GPIOOUTXOR  = 0x1C;
+static constexpr uint32_t SIO_GPIODIR     = 0x20;
+static constexpr uint32_t SIO_GPIODIRSET  = 0x24;
+static constexpr uint32_t SIO_GPIODIRCLR  = 0x28;
+static constexpr uint32_t SIO_GPIODIRXOR  = 0x2C;
 // Hardware divider
 static constexpr uint32_t SIO_SW_DIVIDEND = 0x60;
 static constexpr uint32_t SIO_SW_DIVISOR  = 0x64;
@@ -228,13 +228,14 @@ bool Gpio::readRegister(uint32_t offset, uint32_t& value) {
             return true;
         }
     }
-    // SIO registers at 0xD0000000
+    // Accept both SIO addresses from the emulator and local register offsets.
+    if (offset >= SIO_BASE && offset < SIO_BASE + 0x1000) offset -= SIO_BASE;
     switch (offset) {
         case SIO_CPUID:
             value = m_sioCpuid;
             return true;
         case SIO_GPIOIN:
-            value = m_sioGpioIn;
+            value = readMasked(~0u);
             return true;
         case SIO_GPIOOUT:
             value = m_sioGpioOut;
@@ -288,36 +289,19 @@ bool Gpio::writeRegister(uint32_t offset, uint32_t value) {
         // Status register is read-only, ignore writes
         return true;
     }
-    // SIO registers at 0xD0000000
+    if (offset >= SIO_BASE && offset < SIO_BASE + 0x1000) offset -= SIO_BASE;
     switch (offset) {
         case SIO_GPIOOUT:
-            m_out = value & ((1u << NUM_PINS) - 1);
-            m_sioGpioOut = m_out;
-            // Update pin states
-            for (size_t i = 0; i < static_cast<size_t>(NUM_PINS); ++i) {
-                m_pins[i].outputValue = (m_out >> i) & 1;
-            }
+            setSioOutput(value);
             return true;
         case SIO_GPIOOUTSET:
-            m_out |= (value & ((1u << NUM_PINS) - 1));
-            m_sioGpioOut = m_out;
-            for (size_t i = 0; i < static_cast<size_t>(NUM_PINS); ++i) {
-                m_pins[i].outputValue = (m_out >> i) & 1;
-            }
+            setSioOutput(m_out | value);
             return true;
         case SIO_GPIOOUTCLR:
-            m_out &= ~(value & ((1u << NUM_PINS) - 1));
-            m_sioGpioOut = m_out;
-            for (size_t i = 0; i < static_cast<size_t>(NUM_PINS); ++i) {
-                m_pins[i].outputValue = (m_out >> i) & 1;
-            }
+            setSioOutput(m_out & ~value);
             return true;
         case SIO_GPIOOUTXOR:
-            m_out ^= (value & ((1u << NUM_PINS) - 1));
-            m_sioGpioOut = m_out;
-            for (size_t i = 0; i < static_cast<size_t>(NUM_PINS); ++i) {
-                m_pins[i].outputValue = (m_out >> i) & 1;
-            }
+            setSioOutput(m_out ^ value);
             return true;
         case SIO_GPIODIR:
             m_oe = value & ((1u << NUM_PINS) - 1);

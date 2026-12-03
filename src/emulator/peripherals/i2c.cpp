@@ -57,7 +57,7 @@ void I2CPeripheral::reset() {
     m_impl->con = 0x65;
     m_impl->tar = 0x55;
     m_impl->sar = 0x55;
-    m_impl->devices.clear();
+    // Reset the controller while keeping the devices connected to its bus.
     while (!m_impl->txFifo.empty()) m_impl->txFifo.pop();
     while (!m_impl->rxFifo.empty()) m_impl->rxFifo.pop();
     m_impl->intrStat = 0;

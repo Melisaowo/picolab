@@ -75,4 +75,7 @@ target_include_directories(test_wizard_flow PRIVATE
     ${CMAKE_SOURCE_DIR}
 )
 add_test(NAME ui_wizard_flow COMMAND test_wizard_flow)
-set_tests_properties(ui_wizard_flow PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+set_tests_properties(ui_wizard_flow PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    TIMEOUT 120
+)

@@ -1,125 +1,23 @@
 # Contributing to PicoLab
 
-Thank you for considering a contribution! 🎉
+Read the [build guide](BUILD.md) and [code of conduct](CODE_OF_CONDUCT.md) before opening a change. For vulnerabilities, use the [private reporting process](SECURITY.md).
 
----
+## Development workflow
 
-## Quick Start
+1. Fork the repository and create a branch from `master`.
+2. Build the desktop application and reproduce the behavior you want to change. See [architecture](ARCHITECTURE.md) for module ownership.
+3. Make the smallest coherent change and update relevant documentation. For emulator and firmware changes, include the board, Pico SDK version, and any fixture needed to reproduce the result.
+4. Build and run the relevant CTest targets. Report failures and skips you observed. UI tests can run headless as described in the [build guide](BUILD.md).
+5. Open a pull request with the motivation, affected workflows, and verification results. Include a screenshot for visible UI changes when it helps review.
 
-1. **Fork** the repository
-2. **Create a branch**: `git checkout -b feature/my-feature`
-3. **Make changes** (follow code style below)
-4. **Test**: `cmake --build build --parallel && ctest --output-on-failure`
-5. **Submit a Pull Request**
+Use C++20 and the surrounding Qt conventions for desktop code. Embedded examples use the Pico SDK and C. Follow the repository's `.clang-format` where applicable. Use concise commit messages such as `fix(simulation): populate PID tuning fields`.
 
----
+## Templates and firmware
 
-## Code Style
+Project templates are configured in [the project module](src/project). The Pico W quadcopter wizard entry packages the files listed in [quadtemplates.qrc](src/project/quadtemplates.qrc). Edit its source in [examples](examples) so the standalone build and wizard use the same files. Keep hardware wiring and pin assignments in sync with the firmware. Clearly identify bench tests and any physical flight tests you actually ran.
 
-- **Language**: C++20
-- **Framework**: Qt 6 conventions
-- **Formatting**: `clang-format` (config in `.clang-format` if present, else Qt style)
-- **Documentation**: Doxygen for public APIs
-- **Naming**:
-  - Classes: `PascalCase` (e.g., `ProjectManager`)
-  - Methods: `camelCase` (e.g., `openProject()`)
-  - Variables: `camelCase` with `m_` prefix for members (e.g., `m_projectManager`)
-  - Constants: `SCREAMING_SNAKE_CASE`
-  - Files: `lowercase.cpp` / `lowercase.h`
+## Release verification
 
----
+Set the desktop version in [CMakeLists.txt](CMakeLists.txt), update the [changelog](CHANGELOG.md), and build and test. Verify the app reports the new version and record known limitations. Publishing a version tag triggers the [release artifact workflow](.github/workflows/artifacts.yml). Check that its Linux archive is attached to the GitHub release.
 
-## Commit Messages
-
-Use conventional commits:
-```
-type(scope): short description
-
-Longer description if needed.
-
-Fixes #123
-```
-
-Types: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`, `build`, `ci`
-
----
-
-## What to Contribute
-
-### ✅ Welcome
-- Bug fixes
-- New project templates (add to `projecttemplate.cpp`)
-- Emulator peripheral implementations
-- Documentation improvements
-- Test coverage
-- UI/UX polish
-- Translation files (`.ts` in `resources/translations/`)
-
-### ❌ Not Accepting (Yet)
-- New major features without prior discussion (open an issue first)
-- Platform-specific code without cross-platform abstraction
-- Dependencies not in the approved list (Qt, CMake, Ninja, Pico SDK)
-
----
-
-## Pull Request Checklist
-
-- [ ] Code compiles without warnings (`-Wall -Wextra -Wpedantic`)
-- [ ] All tests pass (`ctest --output-on-failure`)
-- [ ] New code has tests (unit or integration)
-- [ ] Documentation updated (README, ARCHITECTURE.md, or inline)
-- [ ] No hardcoded paths, credentials, or personal data
-- [ ] Follows existing code patterns in the codebase
-
----
-
-## Licensing Your Contributions
-
-By submitting a PR, you agree that your contributions will be licensed under the **MIT License** (same as the project), unless otherwise stated in the PR.
-
----
-
-## Development Setup
-
-```bash
-# Clone your fork
-git clone https://github.com/<your-fork>/picolab.git
-cd picolab
-
-# Install dependencies (see README.md)
-
-# Configure
-cmake -B build -GNinja -DCMAKE_BUILD_TYPE=Debug -DPICOLAB_BUILD_TESTS=ON
-
-# Build
-cmake --build build --parallel
-
-# Run tests
-cd build && ctest --output-on-failure
-
-# Run app
-./build/bin/PicoLab
-```
-
----
-
-## Architecture Overview
-
-See [ARCHITECTURE.md](ARCHITECTURE.md) for module diagram and design principles.
-
-Key modules:
-- `src/core/` — Config, logging, paths, utils, version
-- `src/editor/` — Code editor, syntax highlighting, completion
-- `src/project/` — Project management, templates, wizard
-- `src/build/` — CMake/Ninja integration, build parsing, flash tools
-- `src/emulator/` — CPU, memory, peripherals, devices, GDB RSP
-- `src/circuit/` — Schematic editor, components, analyzer (planned)
-- `src/simulation/` — Physics, MAVLink, firmware bridge (planned)
-- `src/ui/` — MainWindow, docks, dialogs, welcome view
-- `src/debug/` — Debugger integration (planned)
-
----
-
-## Questions?
-
-Open a GitHub Discussion or issue. We're happy to help!
+Contributions are distributed under the project's [MIT license](LICENSE) unless the contribution identifies a different upstream license. Keep third-party copyright and license notices with vendored source.

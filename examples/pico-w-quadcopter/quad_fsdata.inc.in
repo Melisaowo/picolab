@@ -1,0 +1,20 @@
+static const unsigned char panel[] = {@CONTROL_PAGE@};
+static const unsigned char ack[] =
+    "HTTP/1.0 204 No Content\r\nCache-Control: no-store\r\nContent-Length: 0\r\n\r\n";
+
+static const struct fsdata_file file_ack = {
+    .name = (const unsigned char *)"/ack",
+    .data = ack,
+    .len = sizeof ack - 1,
+    .flags = FS_FILE_FLAGS_HEADER_INCLUDED,
+};
+static const struct fsdata_file file_panel = {
+    .next = &file_ack,
+    .name = (const unsigned char *)"/index.html",
+    .data = panel,
+    .len = sizeof panel,
+    .flags = FS_FILE_FLAGS_HEADER_INCLUDED,
+};
+
+#define FS_ROOT (&file_panel)
+#define FS_NUMFILES 2

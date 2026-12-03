@@ -80,7 +80,10 @@ MainWindow::MainWindow(QWidget* parent)
 }
 
 MainWindow::~MainWindow() {
+    // ProjectManager closes the project during member destruction.
+    disconnect(m_projectManager.get(), nullptr, this, nullptr);
     saveSettings();
+    m_editorManager->closeAllEditors();
     LOG_INFO("MainWindow destroyed");
 }
 
@@ -553,11 +556,12 @@ void MainWindow::setupDockWidgets() {
     connect(m_editorTabs, &QTabWidget::tabCloseRequested,
             this, [this](int index) {
                 QWidget* widget = m_editorTabs->widget(index);
-                if (auto* editor = qobject_cast<Editor*>(widget)) {
-                    editor->closeFile();
+                for (auto* editor : m_editorManager->editors()) {
+                    if (editor->widget() == widget && editor->closeFile()) {
+                        m_editorManager->closeEditor(editor);
+                        break;
+                    }
                 }
-                m_editorTabs->removeTab(index);
-                delete widget;
             });
     connect(m_editorTabs, &QTabWidget::currentChanged,
             this, [this](int index) {
@@ -684,9 +688,9 @@ void MainWindow::setupConnections() {
             this, [this](Project* project) {
                 onProjectOpened(project);
             });
-    connect(m_projectManager.get(), &ProjectManager::projectClosed,
+    connect(m_projectManager.get(), &ProjectManager::currentProjectChanged,
             this, [this](Project* project) {
-                onProjectClosed();
+                if (!project) onProjectClosed();
             });
     connect(m_projectManager.get(), &ProjectManager::recentProjectsChanged,
             this, &MainWindow::updateRecentProjectsMenu);
@@ -730,12 +734,21 @@ void MainWindow::setupConnections() {
             this, [this](int index) {
                 if (index >= 0) {
                     QWidget* widget = m_editorTabs->widget(index);
-                    if (auto* editor = qobject_cast<Editor*>(widget)) {
-                        m_editorManager->setCurrentEditor(editor);
+                    for (auto* editor : m_editorManager->editors()) {
+                        if (editor->widget() == widget) {
+                            m_editorManager->setCurrentEditor(editor);
+                            break;
+                        }
                     }
                 }
                 updateActions();
             });
+
+    connect(m_projectExplorer, &ProjectExplorer::fileOpened, this, [this](const QString& path) {
+        if (!m_editorManager->openFile(path)) {
+            QMessageBox::warning(this, "Error", "Failed to open file: " + path);
+        }
+    });
 
     // Welcome view shortcuts
     connect(m_welcomeView, &WelcomeView::newProjectRequested, this, &MainWindow::newProject);
@@ -930,11 +943,9 @@ void MainWindow::showFlightMonitor() {
     ensureFlightSim();
     if (!m_flightMonitor) {
         m_flightMonitor = new simulation::VisualizationWindow(
-                m_physicsEngine, m_mavlinkInterface, m_firmwareInterface, this);
-        m_flightMonitor->setWindowTitle(tr("Flight Monitor - Example PID Simulation"));
-        if (m_flightSimRunning) {
-            m_flightMonitor->start(60);
-        }
+                m_physicsEngine, m_mavlinkInterface, this);
+        m_flightMonitor->setWindowFlag(Qt::Window);
+        m_flightMonitor->setFirmwareMode(m_quadLoopEnabled);
     }
     m_flightMonitor->show();
     m_flightMonitor->raise();
@@ -954,10 +965,13 @@ void MainWindow::toggleQuadLoop(bool checked) {
         }
         m_quadLoopEnabled = true;
         m_emulatorBridge->updateImu(); // seed sensor registers before first slice
-        m_statusLabel->setText(tr("Quadcopter loop active - firmware MPU6050 reads and PWM outputs are linked to the physics simulation"));
+        m_statusLabel->setText(tr("Quadcopter loop active - MPU6050, PWM and DShot600 linked to flight physics"));
     } else {
         m_quadLoopEnabled = false;
         m_statusLabel->setText(tr("Quadcopter loop disabled"));
+    }
+    if (m_flightMonitor) {
+        m_flightMonitor->setFirmwareMode(m_quadLoopEnabled);
     }
 }
 
@@ -1030,16 +1044,10 @@ void MainWindow::toggleFlightSim(bool checked) {
         m_firmwareInterface->setArmed(true);
         m_firmwareInterface->start();
         m_flightSimRunning = true;
-        if (m_flightMonitor) {
-            m_flightMonitor->start(60);
-        }
         m_statusLabel->setText(tr("Example flight simulation running (built-in PID controller)"));
     } else {
         m_firmwareInterface->stop();
         m_flightSimRunning = false;
-        if (m_flightMonitor) {
-            m_flightMonitor->stop();
-        }
         m_statusLabel->setText(tr("Example flight simulation stopped"));
     }
 }
@@ -1291,7 +1299,7 @@ void MainWindow::newFile() {
 void MainWindow::openFile() {
     QString file = QFileDialog::getOpenFileName(this, "Open File",
         m_projectManager->hasProject() ? m_projectManager->currentProject()->projectDir() : QCoreApplication::applicationDirPath(),
-        "C/C++ Files (**.c *.h *.cpp *.hpp);;CMake Files (*.cmake *.txt);;All Files (*)");
+        "Project Files (*.c *.h *.cpp *.hpp *.cmake *.txt *.md);;All Files (*)");
     if (file.isEmpty()) return;
 
     Editor* editor = m_editorManager->openFile(file);
@@ -1575,15 +1583,13 @@ void MainWindow::resetEmulation() {
     m_emulationTimer->stop();
     m_peripheralView->stopLiveUpdates();
 
-    // Reload the firmware so the MCU starts from a clean state
-    Project* project = m_projectManager->currentProject();
-    if (project) {
-        QString elfPath = m_buildManager->findElfFile(project->activeBuildTarget());
-        if (!elfPath.isEmpty()) {
-            m_emulator->loadFirmware(elfPath);
-        }
+    // Loading an ELF resets the peripherals and restores its entry point.
+    const Project* project = m_projectManager->currentProject();
+    const QString elfPath = project ? m_buildManager->findElfFile(project->activeBuildTarget()) : QString();
+    if (elfPath.isEmpty() || !m_emulator->loadFirmware(elfPath)) {
+        m_emulator->reset();
     }
-    m_emulator->reset();
+    if (m_quadLoopEnabled) resetFlightSim();
     m_peripheralView->refresh();
     m_statusLabel->setText("Emulation reset");
     updateActions();
@@ -1592,21 +1598,15 @@ void MainWindow::resetEmulation() {
 void MainWindow::onEmulationTick() {
     if (!m_emulator || m_emulator->state() != Emulator::State::Running) return;
 
-    // Quadcopter loop: fresh sensor data before the firmware slice...
     if (m_quadLoopEnabled && m_emulatorBridge) {
-        m_emulatorBridge->updateImu();
+        // ponytail: bound the interpreter work on the GUI thread. If the
+        // scheduler moves off-thread, it can target wall-clock speed.
+        constexpr uint32_t cyclesPerTick = Emulator::ClockFrequencyHz / 500;
+        m_emulatorBridge->step(static_cast<uint32_t>(cyclesPerTick * m_simSpeed));
+    } else {
+        m_emulator->run(static_cast<uint32_t>(20000 * m_simSpeed));
     }
-
-    // Execute a slice of firmware; the timer drives continuous execution
-    Cpu::RunResult result = m_emulator->run(static_cast<uint32_t>(20000 * m_simSpeed));
-
-    // ...and the firmware's PWM outputs drive the physics after it
-    if (m_quadLoopEnabled && m_emulatorBridge && m_physicsEngine) {
-        physics::ControlInputs inputs = m_emulatorBridge->readMotorCommands();
-        inputs.dt = 0.016 * m_simSpeed;
-        m_physicsEngine->step(inputs.dt, inputs);
-    }
-    if (!result.success && m_emulator->state() == Emulator::State::Error) {
+    if (m_emulator->state() == Emulator::State::Error) {
         m_emulationTimer->stop();
         m_peripheralView->stopLiveUpdates();
         m_outputConsole->appendOutput("Emulation halted: " + m_emulator->lastError(), true);
@@ -1647,7 +1647,8 @@ void MainWindow::openRecentProject(const QString& path) {
 }
 
 void MainWindow::onProjectOpened(Project* project) {
-    Q_UNUSED(project);
+    stopEmulation();
+    m_buildManager->setBuildDirectory(project->buildDir());
     toggleWelcomeView(false);
     m_projectExplorer->setProject(project);
     updateActions();
@@ -1655,6 +1656,11 @@ void MainWindow::onProjectOpened(Project* project) {
 }
 
 void MainWindow::onProjectClosed() {
+    stopEmulation();
+    m_buildManager->setBuildDirectory({});
+    if (m_quadLoopEnabled) {
+        resetFlightSim();
+    }
     m_projectExplorer->setProject(nullptr);
     toggleWelcomeView(true);
     updateActions();

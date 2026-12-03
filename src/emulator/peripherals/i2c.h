@@ -66,8 +66,8 @@ public:
     static constexpr uint32_t IC_DMA_RDLR = 0x90;
     static constexpr uint32_t IC_SDA_SETUP = 0x94;
     static constexpr uint32_t IC_ACK_GENERAL_CALL = 0x98;
-    static constexpr uint32_t IC_ENABLE_STATUS = 0xA0;
-    static constexpr uint32_t IC_FS_SPKLEN = 0xA4;
+    static constexpr uint32_t IC_ENABLE_STATUS = 0x9C;
+    static constexpr uint32_t IC_FS_SPKLEN = 0xA0;
     static constexpr uint32_t IC_CLR_RESTART_DET = 0xA8;
     static constexpr uint32_t IC_COMP_PARAM_1 = 0xF4;
     static constexpr uint32_t IC_COMP_VERSION = 0xF8;

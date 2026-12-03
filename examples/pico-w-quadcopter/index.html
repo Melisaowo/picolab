@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pico Quad Flight Controls</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #10191e;
+          color: #e7f2ef; accent-color: #75e3b4; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { max-width: 46rem; margin: auto; padding: 2rem 1rem; }
+  h1 { margin: 0 0 .45rem; font-size: clamp(1.7rem, 5vw, 2.45rem); }
+  p { color: #b6c8c6; line-height: 1.5; }
+  #status { min-height: 1.5em; margin: 0 0 1.25rem; }
+  #status[data-connected="true"] { color: #89efc0; }
+  fieldset { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem;
+             border: 0; padding: 0; margin: 0; min-width: 0; }
+  label { display: block; min-width: 0; padding: .8rem; border: 1px solid #354950;
+          border-radius: .65rem; background: #17252b; font-weight: 650; }
+  output { float: right; color: #89efc0; font-variant-numeric: tabular-nums; }
+  input { width: 100%; margin: .55rem 0 0; min-height: 2.5rem; touch-action: none; }
+  .actions { display: flex; flex-wrap: wrap; gap: .6rem; margin: 1rem 0; }
+  button { min-height: 2.8rem; padding: .55rem .95rem; border: 1px solid #45656b;
+           border-radius: .5rem; background: #21323a; color: inherit; font: inherit; cursor: pointer; }
+  button:disabled { opacity: .48; cursor: default; }
+  button[aria-pressed="true"], #connect { border-color: #75e3b4; color: #a4ffda; }
+  #stop { background: #59272a; border-color: #df8c90; color: #ffe0e0; }
+  :focus-visible { outline: 2px solid #f7df99; outline-offset: 3px; }
+  @media (max-width: 26rem) { fieldset { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Pico Quad Flight Controls</h1>
+  <p id="status" role="status">Disconnected</p>
+  <fieldset id="sticks" disabled>
+    <label>Throttle <output for="throttle" id="throttleValue">0%</output>
+      <input id="throttle" type="range" min="0" max="100" value="0">
+    </label>
+    <label>Yaw <output for="yaw" id="yawValue">0</output>
+      <input id="yaw" type="range" min="-100" max="100" value="0">
+    </label>
+    <label>Roll <output for="roll" id="rollValue">0</output>
+      <input id="roll" type="range" min="-100" max="100" value="0">
+    </label>
+    <label>Pitch <output for="pitch" id="pitchValue">0</output>
+      <input id="pitch" type="range" min="-100" max="100" value="0">
+    </label>
+  </fieldset>
+  <div class="actions">
+    <button id="connect" type="button">Connect</button>
+    <button id="arm" type="button" disabled>Arm</button>
+    <button id="hold" type="button" aria-pressed="false" disabled>Height hold</button>
+    <button id="stop" type="button" disabled>Disarm</button>
+  </div>
+  <p>Roll, pitch and yaw center when released. Throttle stays where you set it.
+     Enable height hold during a steady hover. Space disarms.</p>
+</main>
+<script>
+  const byId = id => document.getElementById(id);
+  const sliders = ['roll', 'pitch', 'throttle', 'yaw'].map(byId);
+  let session = 0, sequence = 0, armed = false, holding = false;
+  let accepted = false, sending = false, idleConfirmed = false, armDelivered = false;
+
+  function redraw(message) {
+    if (message) byId('status').textContent = message;
+    byId('status').dataset.connected = accepted;
+    byId('connect').disabled = Boolean(session);
+    byId('arm').disabled = !accepted || !idleConfirmed || armed;
+    byId('sticks').disabled = !armed || !armDelivered;
+    byId('hold').disabled = !armed || !armDelivered || Number(byId('throttle').value) < 16;
+    byId('hold').setAttribute('aria-pressed', holding);
+    byId('stop').disabled = !armed;
+    for (const slider of sliders) {
+      byId(slider.id + 'Value').textContent = slider.value + (slider.id === 'throttle' ? '%' : '');
+    }
+  }
+
+  function disarm() {
+    if (armed) idleConfirmed = false;
+    armed = holding = armDelivered = false;
+    for (const slider of sliders) slider.value = 0;
+    redraw(accepted ? 'Connected · Disarm requested' : undefined);
+    void send();
+  }
+
+  function disconnect(message) {
+    session = 0;
+    accepted = idleConfirmed = false;
+    disarm();
+    redraw(message);
+  }
+
+  async function send() {
+    if (!session || sending) return;
+    sending = true;
+    const owner = session;
+    const bytes = new DataView(new ArrayBuffer(20));
+    bytes.setUint32(0, owner, true);
+    bytes.setUint32(4, ++sequence, true);
+    sliders.forEach((slider, i) => {
+      const value = Number(slider.value);
+      bytes.setUint16(8 + 2 * i, Math.round(i === 2 ? 172 + value * 16.4 : 992 + value * 8.2), true);
+    });
+    const sentArmed = armed;
+    bytes.setUint16(16, sentArmed ? 1812 : 172, true);
+    bytes.setUint16(18, holding ? 1812 : 172, true);
+
+    const abort = new AbortController();
+    const timeout = setTimeout(() => abort.abort(), 125);
+    try {
+      const response = await fetch('/control', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/octet-stream'},
+        body: bytes.buffer,
+        cache: 'no-store',
+        signal: abort.signal
+      });
+      if (session !== owner) return;
+      if (response.status !== 204) throw new Error('Rejected');
+      const firstAck = !accepted;
+      accepted = true;
+      if (!armed && !sentArmed) idleConfirmed = true;
+      if (armed && sentArmed) armDelivered = true;
+      redraw(firstAck ? 'Connected · Disarmed' : undefined);
+    } catch {
+      if (session === owner) disconnect('Control link lost · Reconnect to continue');
+    } finally {
+      clearTimeout(timeout);
+      sending = false;
+    }
+  }
+
+  for (const slider of sliders) {
+    slider.addEventListener('input', () => {
+      if (slider.id === 'throttle' && Number(slider.value) < 5) holding = false;
+      redraw();
+    });
+    if (slider.id === 'throttle') continue;
+    const center = () => { slider.value = 0; redraw(); };
+    for (const event of ['pointerup', 'pointercancel', 'keyup', 'blur']) {
+      slider.addEventListener(event, center);
+    }
+    window.addEventListener('pointerup', center);
+  }
+  byId('connect').addEventListener('click', () => {
+    session = crypto.getRandomValues(new Uint32Array(1))[0] || 1;
+    sequence = 0;
+    redraw('Connecting…');
+    void send();
+  });
+  byId('arm').addEventListener('click', () => {
+    armed = true;
+    idleConfirmed = false;
+    redraw('Connected · Arm requested');
+    void send();
+  });
+  byId('hold').addEventListener('click', () => {
+    holding = !holding;
+    redraw(holding ? 'Connected · Height hold requested' : 'Connected · Manual throttle requested');
+    void send();
+  });
+  byId('stop').addEventListener('click', disarm);
+  window.addEventListener('keydown', event => {
+    if (armed && event.code === 'Space') {
+      event.preventDefault();
+      disarm();
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && session) disconnect('Tab inactive · Reconnect to continue');
+  });
+  setInterval(send, 40);
+</script>
+</body>
+</html>

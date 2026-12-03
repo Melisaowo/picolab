@@ -3,9 +3,16 @@
 #include "core/paths.h"
 #include <QFile>
 #include <QDir>
+#include <QDirIterator>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QRegularExpression>
+#include <QResource>
+#include <algorithm>
+
+static void initQuadTemplateResources() {
+    Q_INIT_RESOURCE(quadtemplates);
+}
 
 namespace picolab {
 
@@ -1111,9 +1118,13 @@ int main() {
 
             templates.push_back(std::move(tmpl));
         }
+    }
 
-        // Quadcopter Flight Controller Template
-        {
+    // Keep the flight controller available alongside templates loaded from disk.
+    {
+        if (std::none_of(templates.begin(), templates.end(), [](const auto& tmpl) {
+                return tmpl->info().id == QLatin1String("quadcopter");
+            })) {
             TemplateInfo info;
             info.id = "quadcopter";
             info.name = "Quadcopter Flight Controller";
@@ -1125,7 +1136,10 @@ int main() {
 
             tmpl->addFile({"CMakeLists.txt", R"(cmake_minimum_required(VERSION 3.13)
 
-include(pico_sdk_import.cmake)
+if(NOT PICO_SDK_PATH)
+    set(PICO_SDK_PATH "$ENV{PICO_SDK_PATH}")
+endif()
+include("${PICO_SDK_PATH}/external/pico_sdk_import.cmake")
 
 project({{PROJECT_NAME}} C CXX ASM)
 set(CMAKE_C_STANDARD 11)
@@ -1137,12 +1151,15 @@ add_executable({{PROJECT_NAME}}
     src/main.c
 )
 
-target_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_gpio hardware_i2c hardware_pwm)
+target_link_libraries({{PROJECT_NAME}} pico_stdlib hardware_gpio hardware_i2c hardware_pwm m)
+# Use compiler math routines so the same firmware runs with PicoLab's emulated ROM.
+pico_set_float_implementation({{PROJECT_NAME}} compiler)
+pico_set_double_implementation({{PROJECT_NAME}} compiler)
 
 pico_add_extra_outputs({{PROJECT_NAME}})
 )"});
 
-            tmpl->addFile({"src/main.c", R"SRC(**
+            tmpl->addFile({"src/main.c", R"SRC(/**
  * @file main.c
  * @brief Example quadcopter flight controller for PicoLab
  *
@@ -1306,6 +1323,37 @@ This is an EXAMPLE stabilizer for the simulator. Simulated flight does not
 guarantee safe real-world flight.
 )"});
 
+            templates.push_back(std::move(tmpl));
+        }
+    }
+
+    if (std::none_of(templates.begin(), templates.end(), [](const auto& tmpl) {
+            return tmpl->info().id == QLatin1String("quad_wifi");
+        })) {
+        initQuadTemplateResources();
+
+        TemplateInfo info;
+        info.id = "quad_wifi";
+        info.name = "Pico W Wi-Fi Quadcopter";
+        info.description = "Pico W web controls with an MPU6050 and HC-SR04 height hold";
+        info.category = "Robotics";
+        info.tags = {"quadcopter", "wifi", "pico_w", "pwm"};
+        auto tmpl = std::make_unique<ProjectTemplate>(info);
+
+        const QString root = ":/templates/pico-w-quadcopter/";
+        QDirIterator files(root, QDir::Files, QDirIterator::Subdirectories);
+        bool complete = true;
+        while (files.hasNext()) {
+            const QString path = files.next();
+            QFile file(path);
+            if (!file.open(QIODevice::ReadOnly)) {
+                qWarning() << "Failed to read quadcopter template file:" << path;
+                complete = false;
+                break;
+            }
+            tmpl->addFile({path.mid(root.size()), QString::fromUtf8(file.readAll())});
+        }
+        if (complete && !tmpl->files().isEmpty()) {
             templates.push_back(std::move(tmpl));
         }
     }

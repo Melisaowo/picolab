@@ -54,8 +54,9 @@ jobs:
           STAGE="picolab-${GITHUB_REF_NAME}-linux-x86_64"
           mkdir -p "$STAGE/bin"
           cp build/bin/PicoLab "$STAGE/bin/"
-          cp -r resources "$STAGE/" 2>/dev/null || true
-          cp README.md LICENSE "$STAGE/" 2>/dev/null || true
+          cp -r resources examples "$STAGE/"
+          cp -r data "$STAGE/bin/"
+          cp ./*.md LICENSE "$STAGE/"
           tar -czf "${STAGE}.tar.gz" "$STAGE"
           ls -la "${STAGE}.tar.gz"
 

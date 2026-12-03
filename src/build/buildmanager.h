@@ -154,8 +154,8 @@ private:
 
     BuildStatus m_status = BuildStatus::Idle;
     BuildResult m_lastResult;
-    Project* m_currentProject = nullptr;
-    BuildAction m_currentAction = BuildAction::Build;
+    QString m_activeBuildDir;
+    QString m_activeBuildTarget;
 
     // Configuration
     QString m_buildDir;
