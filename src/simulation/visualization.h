@@ -31,7 +31,6 @@ class PhysicsEngine;
 }
 namespace simulation {
 class MavlinkInterface;
-class FirmwareInterface;
 
 // ============================================================================
 // Attitude Indicator Widget (Artificial Horizon)
@@ -232,6 +231,7 @@ public:
     ~TelemetryPlot() override;
 
     void addDataPoint(const QString& series, double value);
+    void setSampleTime(double time);
     void setTimeWindow(double seconds);
     double timeWindow() const { return m_timeWindow; }
     void setSeriesLabels(const QStringList& labels);
@@ -276,26 +276,18 @@ private:
 class PidTuningPanel : public QWidget {
     Q_OBJECT
 public:
-    explicit PidTuningPanel(MavlinkInterface* mavlink, FirmwareInterface* firmware, QWidget* parent = nullptr);
+    explicit PidTuningPanel(MavlinkInterface* mavlink, QWidget* parent = nullptr);
     ~PidTuningPanel() override;
 
     void refreshFromMavlink();
 
-signals:
-    void parameterChanged(const QString& name, float value);
-
-private slots:
-    void onSpinBoxChanged();
-    void onFetchAllParams();
-    void onWriteAllParams();
-
 private:
+    void applyToSimulation();
     void setupUi();
     void addPidGroup(const QString& title, const QStringList& paramNames, QVBoxLayout* parentLayout);
     QDoubleSpinBox* createSpinBox(const QString& paramName, float min, float max, float step);
 
     MavlinkInterface* m_mavlink = nullptr;
-    FirmwareInterface* m_firmware = nullptr;
 
     QMap<QString, QDoubleSpinBox*> m_spinBoxes;
     QPushButton* m_fetchBtn = nullptr;
@@ -318,26 +310,28 @@ class VisualizationWindow : public QWidget {
 public:
     explicit VisualizationWindow(physics::PhysicsEngine* physicsEngine,
                                  MavlinkInterface* mavlinkInterface = nullptr,
-                                 FirmwareInterface* firmwareInterface = nullptr,
                                  QWidget* parent = nullptr);
     ~VisualizationWindow() override;
 
     void start(int updateRateHz = 60);
     void stop();
+    void setFirmwareMode(bool enabled);
 
 public slots:
     void onPhysicsUpdate();
 
+protected:
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
+
 private:
     void setupLayout();
-    void updateWidgets();
     void setupPidTuningPanel();
 
     physics::PhysicsEngine* m_physicsEngine = nullptr;
     MavlinkInterface* m_mavlinkInterface = nullptr;
-    FirmwareInterface* m_firmwareInterface = nullptr;
     QTimer* m_updateTimer = nullptr;
-    double m_maxTime = 0.0;
+    double m_lastSampleTime = -1.0;
 
     // Widgets
     AttitudeIndicator* m_attitudeIndicator = nullptr;

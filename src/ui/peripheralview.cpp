@@ -28,6 +28,7 @@ QString gpioFunctionName(Gpio::Function func) {
     switch (func) {
         case Gpio::Function::GPIO_IN:    return "IN";
         case Gpio::Function::GPIO_OUT:   return "OUT";
+        case Gpio::Function::JTAG:       return "JTAG";
         case Gpio::Function::SPI:        return "SPI";
         case Gpio::Function::UART:       return "UART";
         case Gpio::Function::I2C:        return "I2C";

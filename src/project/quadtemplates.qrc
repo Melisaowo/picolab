@@ -1,0 +1,18 @@
+<RCC>
+    <qresource prefix="/templates/pico-w-quadcopter">
+        <file alias="CMakeLists.txt">../../examples/pico-w-quadcopter/CMakeLists.txt</file>
+        <file alias="README.md">../../examples/pico-w-quadcopter/README.md</file>
+        <file alias="ap_config.h">../../examples/pico-w-quadcopter/ap_config.h</file>
+        <file alias="index.html">../../examples/pico-w-quadcopter/index.html</file>
+        <file alias="lwipopts.h">../../examples/pico-w-quadcopter/lwipopts.h</file>
+        <file alias="quad_fsdata.inc.in">../../examples/pico-w-quadcopter/quad_fsdata.inc.in</file>
+        <file alias="web_controls.h">../../examples/pico-w-quadcopter/web_controls.h</file>
+        <file alias="wifi.c">../../examples/pico-w-quadcopter/wifi.c</file>
+        <file alias="wiring.svg">../../examples/pico-w-quadcopter/wiring.svg</file>
+        <file alias="dhcpserver/dhcpserver.c">../../examples/pico-w-quadcopter/dhcpserver/dhcpserver.c</file>
+        <file alias="dhcpserver/dhcpserver.h">../../examples/pico-w-quadcopter/dhcpserver/dhcpserver.h</file>
+        <file alias="dhcpserver/LICENSE">../../examples/pico-w-quadcopter/dhcpserver/LICENSE</file>
+        <file alias="flight/main.c">../../examples/pico-quadcopter/main.c</file>
+        <file alias="flight/controls.h">../../examples/pico-quadcopter/controls.h</file>
+    </qresource>
+</RCC>

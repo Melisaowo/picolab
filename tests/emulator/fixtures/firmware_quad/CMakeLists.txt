@@ -27,7 +27,11 @@ target_link_libraries(firmware_quad PRIVATE
     hardware_gpio
     hardware_i2c
     hardware_pwm
+    m
 )
+# Match the IDE template's compiler math routines.
+pico_set_float_implementation(firmware_quad compiler)
+pico_set_double_implementation(firmware_quad compiler)
 
 # Set linker script for RP2040 default memory map
 pico_set_linker_script(firmware_quad ${PICO_SDK_PATH}/src/rp2040/pico_platform/memmap_default.ld)

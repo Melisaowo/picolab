@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(PicoLab
-    VERSION 0.1.0
+    VERSION 1.5.0
     LANGUAGES CXX C
     DESCRIPTION "Professional desktop development environment for Raspberry Pi Pico and RP2040"
 )

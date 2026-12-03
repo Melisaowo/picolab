@@ -167,6 +167,14 @@ private slots:
         QCOMPARE(r32(0x40008038), 0x4u); // CLK_REF_SELECTED
         w32(0x4000803C, 1); // CLK_SYS_CTRL = aux
         QCOMPARE(r32(0x40008044), 0x2u); // CLK_SYS_SELECTED
+        w32(0x4000B03C, 1); // CLR alias: back to clk_ref
+        QCOMPARE(r32(0x40008044), 0x1u);
+        w32(0x4000A03C, 1); // SET alias: select aux
+        QCOMPARE(r32(0x40008044), 0x2u);
+        w32(0x4000903C, 1); // XOR alias: toggle back to clk_ref
+        QCOMPARE(r32(0x40008044), 0x1u);
+        w32(0x4000F000, 0x01FFFFFF); // CLR alias: release all peripheral resets
+        QCOMPARE(r32(0x4000C008), 0x01FFFFFFu);
 
         // TIMER: 1 us per 125 CPU cycles; TIMELR (0x0C) latches TIMEHR (0x08)
         emu.start();
@@ -183,6 +191,7 @@ private slots:
 
         // I2C0 at 0x40044000: the Pico SDK blocking flow (TX_EMPTY per
         // DATA_CMD, STOP_DET, RX_FULL + auto-increment on multi-byte reads)
+        emu.reset();
         w32(0x4004406C, 0);      // IC_ENABLE = 0
         w32(0x40044000, 0x165);  // IC_CON: master | fast | TX_EMPTY_CTRL
         w32(0x40044004, 0x68);   // IC_TAR = MPU6050
@@ -227,9 +236,8 @@ private slots:
         // PWM at 0x40050000: CH0 TOP/CC/CSR and the global EN feed the
         // EmulatorBridge motor mapping
         w32(0x40050010, 255);            // CH0_TOP
-        w32(0x4005000C, 0x80 | (0x40u << 16)); // CH0_CC: A=0x80 B=0x40
-        w32(0x40050000, 0x01);           // CH0_CSR: EN
-        w32(0x400500A0, 0x01);           // PWM_EN
+        w32(0x4005100C, 0x80 | (0x40u << 16)); // CH0_CC XOR alias
+        w32(0x40052000, 0x01);           // CH0_CSR SET alias: EN
         QVERIFY(emu.pwm() != nullptr);
         QCOMPARE(emu.pwm()->sliceTop(0), uint16_t(255));
         QCOMPARE(emu.pwm()->channelLevel(0, 0), uint16_t(0x80));

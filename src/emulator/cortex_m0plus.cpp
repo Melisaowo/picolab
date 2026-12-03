@@ -493,7 +493,7 @@ private:
         }
 
         // Check for BL (long branch) - 11110 / 11111
-        if ((instr1 & 0xF800) == 0xF000) {
+        if ((instr1 & 0xF800) == 0xF000 && (instr2 & 0xD000) == 0xD000) {
             // First halfword: 11110 S imm10 (at PC-2)
             // Second halfword: 11111 J1 J2 imm11 (at PC)
             // PC at this point has Thumb bit set and points to after first halfword (i.e., at second halfword)

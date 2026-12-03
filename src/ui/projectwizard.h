@@ -136,6 +136,7 @@ class BoardSelectionPage : public QWizardPage {
     Q_PROPERTY(QString boardType READ boardType NOTIFY boardTypeChanged)
 public:
     explicit BoardSelectionPage(ProjectWizard* wizard);
+    void initializePage() override;
     bool validatePage() override;
 
     QString boardType() const { return m_boardType; }

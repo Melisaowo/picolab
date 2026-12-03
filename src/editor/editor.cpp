@@ -28,8 +28,16 @@ void Editor::setupConnections() {
     // Document signals
     connect(m_document.get(), &TextDocument::modifiedChanged,
             this, &Editor::modifiedChanged);
+    connect(m_document.get(), &TextDocument::contentChanged, this, [this] {
+        if (m_widget->toPlainText() != m_document->text()) {
+            m_widget->setPlainText(m_document->text());
+        }
+    });
 
     // Widget signals
+    connect(m_widget.get(), &EditorWidget::textChanged, this, [this] {
+        m_document->setText(m_widget->toPlainText());
+    });
     connect(m_widget.get(), &EditorWidget::cursorPositionChanged,
             this, &Editor::cursorPositionChanged);
     connect(m_widget.get(), &EditorWidget::modificationChanged,
@@ -70,6 +78,7 @@ bool Editor::openFile(const QString& filePath) {
     m_filePath = filePath;
     m_readOnly = !QFileInfo(filePath).isWritable();
     m_widget->setReadOnly(m_readOnly);
+    m_widget->document()->setModified(false);
     m_document->markClean();
 
     // Detect language from extension
@@ -122,6 +131,7 @@ bool Editor::saveToFile(const QString& filePath) {
     m_document->setFilePath(filePath);
     m_readOnly = !QFileInfo(filePath).isWritable();
     m_widget->setReadOnly(m_readOnly);
+    m_widget->document()->setModified(false);
     m_document->markClean();
 
     emit fileSaved(filePath);

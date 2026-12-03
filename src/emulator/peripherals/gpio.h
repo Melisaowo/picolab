@@ -13,18 +13,19 @@ public:
     static constexpr int NUM_PINS = 30;
 
     enum class Function {
-        GPIO_IN = 0,
-        GPIO_OUT = 1,
-        SPI = 2,
-        UART = 3,
-        I2C = 4,
-        PWM = 5,
-        SIO = 6,
-        PIO0 = 7,
-        PIO1 = 8,
-        CLOCK = 9,
-        USB = 10,
-        NULL_FUNC = 15
+        JTAG = 0,
+        SPI = 1,
+        UART = 2,
+        I2C = 3,
+        PWM = 4,
+        SIO = 5,
+        PIO0 = 6,
+        PIO1 = 7,
+        CLOCK = 8,
+        USB = 9,
+        NULL_FUNC = 31,
+        GPIO_IN,
+        GPIO_OUT
     };
 
     enum class Pull {
@@ -34,7 +35,7 @@ public:
     };
 
     struct PinState {
-        Function function = Function::GPIO_IN;
+        Function function = Function::NULL_FUNC;
         bool outputValue = false;
         bool inputValue = false;
         Pull pull = Pull::NONE;
@@ -103,7 +104,6 @@ private:
     uint32_t m_irqFlags = 0;
     // SIO registers
     uint32_t m_sioCpuid = 0;  // Core 0 by default
-    uint32_t m_sioGpioIn = 0;
     uint32_t m_sioGpioOut = 0;
     uint32_t m_sioGpioDir = 0;
     // Hardware divider
@@ -117,9 +117,9 @@ private:
     uint32_t m_sioSwQuotient = 0;
     uint32_t m_sioSwRemainder = 0;
 
-    void updateSioGpioIn();
     void updateSioGpioOut();
     void updateSioGpioDir();
+    void setSioOutput(uint32_t value);
 };
 
 } // namespace picolab

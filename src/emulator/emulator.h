@@ -32,6 +32,8 @@ class Emulator : public QObject {
     Q_OBJECT
 
 public:
+    static constexpr uint32_t ClockFrequencyHz = 125'000'000;
+
     enum class State {
         Stopped,
         Running,
