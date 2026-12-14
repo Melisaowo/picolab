@@ -1,4 +1,5 @@
 #include "serialmonitor.h"
+#include "paths.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -468,7 +469,7 @@ void SerialMonitor::onClearBuffer() {
 
 void SerialMonitor::onSaveLog() {
     QString fileName = QFileDialog::getSaveFileName(this, "Save Serial Log",
-        QCoreApplication::applicationDirPath() + "/serial_log_" + QDateTime::currentDateTime().toString("yyyyMMdd_hhmmss") + ".txt",
+        Paths::logsDir() + "/serial_log_" + QDateTime::currentDateTime().toString("yyyyMMdd_hhmmss") + ".txt",
         "Text Files (*.txt);;All Files (*)");
     if (!fileName.isEmpty()) {
         saveLog(fileName);

@@ -164,6 +164,24 @@ QToolBar QToolButton:disabled {
 QToolBar QToolButton[popupMode="1"] {
     padding-right: 20px;
 }
+#workspaceToolbar {
+    padding: 5px 10px;
+}
+#workspaceToolbar QToolButton {
+    padding: 5px 10px;
+    border-radius: 4px;
+}
+#workspaceToolbar QToolButton[popupMode="2"] {
+    padding-right: 20px;
+}
+#workspaceToolbar QToolButton#buildButton:enabled {
+    background: #C87A3E;
+    color: #17120E;
+    font-weight: 600;
+}
+#workspaceToolbar QToolButton#buildButton:hover:enabled {
+    background: #9A5E2E;
+}
 
 /* ============================================================================
    Status Bar
@@ -262,6 +280,10 @@ QTabWidget::pane {
 }
 
 /* Editor Tabs (Top) */
+QTabWidget#editorTabs::pane {
+    background: #0D0F11;
+    border: 0;
+}
 QTabBar[role="editor"] {
     background: #14181C;
     border-bottom: 1px solid #2A3038;
@@ -299,25 +321,26 @@ QTabBar[role="editor"]::close-button:hover {
 }
 
 /* Bottom Panel Tabs (Output, Problems, Serial) */
-QTabBar[role="bottom"] {
+QMainWindow > QTabBar {
     background: #14181C;
     border-top: 1px solid #2A3038;
     padding: 0 4px;
 }
-QTabBar[role="bottom"]::tab {
+QMainWindow > QTabBar::tab {
     background: transparent;
     border: none;
     border-top: 2px solid transparent;
     padding: 5px 14px;
     margin: 0 2px;
     color: #7A848E;
-    font-size: 11px;
+    font-size: 12px;
+    min-width: 88px;
 }
-QTabBar[role="bottom"]::tab:selected {
+QMainWindow > QTabBar::tab:selected {
     color: #E8EBEF;
     border-top-color: #C87A3E;
 }
-QTabBar[role="bottom"]::tab:hover:!selected {
+QMainWindow > QTabBar::tab:hover:!selected {
     color: #E8EBEF;
     background: #1C2229;
 }
@@ -326,15 +349,9 @@ QTabBar[role="bottom"]::tab:hover:!selected {
    Editor (QPlainTextEdit based)
    ============================================================================ */
 
-EditorWidget,
 QPlainTextEdit[editor="true"] {
-    background: #0D0F11;
-    color: #E8EBEF;
-    font-family: "JetBrains Mono", "Fira Code", "Fira Mono", "Source Code Pro", "Monospace";
-    font-size: 12px;
-    line-height: 1.5;
     border: none;
-    selection-background-color: #3A4A5A;
+    padding: 0;
 }
 
 /* Line Number Area */
@@ -693,47 +710,43 @@ QDialog QDialogButtonBox QPushButton {
    Welcome View
    ============================================================================ */
 
-WelcomeView {
-    background: #0D0F11;
-}
-WelcomeView QWidget#welcomeCard {
-    background: #14181C;
-    border: 1px solid #2A3038;
-}
-WelcomeView QLabel#welcomeLogo {
-    color: #C87A3E;
-    font-size: 64px;
-}
-WelcomeView QLabel#welcomeTitle {
-    font-size: 28px;
+QLabel#welcomeTitle {
+    font-size: 32px;
     font-weight: 600;
     color: #E8EBEF;
 }
-WelcomeView QLabel#welcomeSubtitle {
-    font-size: 14px;
+QLabel#welcomeSubtitle, QLabel#emptyEditorMessage {
     color: #7A848E;
 }
-WelcomeView QPushButton#welcomeAction {
-    min-height: 40px;
-    font-size: 13px;
-    font-weight: 500;
+QLabel#welcomeSectionTitle {
+    font-size: 15px;
+    font-weight: 600;
 }
-WelcomeView QListWidget {
-    background: #0D0F11;
+QLabel#welcomeEnvStatus {
+    background: #14181C;
     border: 1px solid #2A3038;
-    outline: none;
+    border-left: 2px solid #C87A3E;
+    border-radius: 4px;
+    padding: 10px 12px;
 }
-WelcomeView QListWidget::item {
-    padding: 10px 14px;
-    height: 40px;
+QLabel#welcomeEnvStatus:focus {
+    border-color: #C87A3E;
+}
+QListWidget#welcomeRecentList {
+    background: #14181C;
+    border: 1px solid #2A3038;
+    border-radius: 4px;
+}
+QListWidget#welcomeRecentList::item {
+    padding: 7px 12px;
     border-bottom: 1px solid #2A3038;
 }
-WelcomeView QListWidget::item:selected {
+QListWidget#welcomeRecentList::item:selected {
     background: #1C2229;
     border-left: 3px solid #C87A3E;
     color: #E8EBEF;
 }
-WelcomeView QListWidget::item:hover:!selected {
+QListWidget#welcomeRecentList::item:hover:!selected {
     background: #1C2229;
 }
 

@@ -1,6 +1,6 @@
 # Build and install PicoLab
 
-The [GitHub release](https://github.com/Melisaowo/picolab/releases) provides a Linux x86-64 archive. Extract it into a writable directory and run `bin/PicoLab`. Use a source build if your distribution's Qt or system libraries are incompatible with the archive.
+The [GitHub release](https://github.com/Melisaowo/picolab/releases/latest) provides a Linux x86-64 AppImage with Qt included. For the separate Linux archive, extract it into a writable directory and run `bin/PicoLab` with a compatible Qt installation. Use a source build if your distribution needs different system libraries.
 
 ## Desktop build requirements
 
@@ -23,6 +23,19 @@ cmake --build build --parallel
 ```
 
 To print the version without opening a project, use `./build/bin/PicoLab --version`. For a machine-wide install with a read-only executable directory, give the app a writable data directory with `--config /path/to/data`.
+
+## Linux AppImage
+
+Build PicoLab on your target Linux baseline. Put the executable [linuxdeploy](https://github.com/linuxdeploy/linuxdeploy/releases) and [Qt plugin](https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases) AppImages next to each other on PATH. Set `QMAKE` to the Qt installation used for the desktop build.
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+cmake --build build --parallel
+QMAKE=/path/to/qt/bin/qmake bash scripts/package-appimage.sh build build/PicoLab-x86_64.AppImage
+./build/PicoLab-x86_64.AppImage
+```
+
+Use `--appimage-extract-and-run` on systems without FUSE. The AppImage bundles the desktop Qt runtime. Firmware builds and picotool flashing use the external tools described below.
 
 ## Firmware toolchain
 

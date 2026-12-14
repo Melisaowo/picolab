@@ -12,7 +12,7 @@ env:
 
 jobs:
   build-and-test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
 
     steps:
@@ -27,12 +27,16 @@ jobs:
           sudo apt install -y \
             cmake ninja-build \
             gcc-arm-none-eabi \
-            qt6-base-dev qt6-base-dev-tools \
-            qt6-declarative-dev qt6-tools-dev \
-            qt6-svg-dev qt6-5compat-dev \
             pkg-config \
             gdb-multiarch \
             xvfb
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          modules: 'qt5compat qtserialport'
+          cache: true
 
       - name: Setup Pico SDK
         run: |
@@ -44,7 +48,7 @@ jobs:
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DPICO_SDK_PATH=${{ env.PICO_SDK_PATH }} \
-            -DBUILD_TESTS=ON
+            -DBUILD_TESTING=ON
           cmake --build build --parallel 2
 
       - name: Build firmware test fixtures

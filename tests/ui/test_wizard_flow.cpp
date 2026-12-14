@@ -122,6 +122,7 @@ private slots:
         params.boardType = "pico";
         Project* project = window.projectManager()->createProjectFromWizard(params);
         QVERIFY(project != nullptr);
+        const QString projectFile = project->projectFilePath();
         QCoreApplication::processEvents();
         QVERIFY(window.centralWidget() != nullptr);
 
@@ -129,6 +130,16 @@ private slots:
         QVERIFY(window.projectManager()->closeProject());
         QCoreApplication::processEvents();
         QVERIFY(window.centralWidget() != nullptr);
+
+        auto* recent = window.findChild<QListWidget*>("welcomeRecentList");
+        QVERIFY(recent && recent->isVisible());
+        QVERIFY(recent->count() > 0);
+        QCOMPARE(recent->item(0)->data(Qt::UserRole).toString(), projectFile);
+        recent->setCurrentRow(0);
+        recent->setFocus();
+        QTest::keyClick(recent, Qt::Key_Return);
+        QTRY_VERIFY(window.projectManager()->hasProject());
+        QCOMPARE(window.projectManager()->currentProject()->projectFilePath(), projectFile);
     }
 
     void generatedFirmwareRunsAfterReopen() {

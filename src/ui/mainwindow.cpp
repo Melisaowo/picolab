@@ -36,6 +36,9 @@
 #include <QVBoxLayout>
 #include <QSplitter>
 #include <QToolButton>
+#include <QTabBar>
+#include <QPushButton>
+#include <QSignalBlocker>
 #include <QMenu>
 #include <QDirIterator>
 #include <QDesktopServices>
@@ -52,7 +55,8 @@ namespace picolab {
 MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent) {
     setWindowTitle("PicoLab");
-    setMinimumSize(1200, 800);
+    setMinimumSize(760, 500);
+    resize(1180, 760);
 
     // Initialize managers
     m_editorManager = std::make_unique<EditorManager>(this);
@@ -75,6 +79,7 @@ MainWindow::MainWindow(QWidget* parent)
 
     // Apply initial settings
     applySettingsToUI();
+    updateActions();
 
     LOG_INFO("MainWindow initialized");
 }
@@ -133,17 +138,16 @@ ProblemsPanel* MainWindow::problemsPanel() const {
 void MainWindow::setupActions() {
     // File actions
     m_actions.newProject = new QAction(QIcon::fromTheme("document-new"), "New Project...", this);
-    m_actions.newProject->setShortcut(QKeySequence::New);
+    m_actions.newProject->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N));
     m_actions.newProject->setStatusTip("Create a new PicoLab project");
     connect(m_actions.newProject, &QAction::triggered, this, &MainWindow::newProject);
 
     m_actions.openProject = new QAction(QIcon::fromTheme("document-open"), "Open Project...", this);
-    m_actions.openProject->setShortcut(QKeySequence::Open);
+    m_actions.openProject->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O));
     m_actions.openProject->setStatusTip("Open an existing project");
     connect(m_actions.openProject, &QAction::triggered, this, &MainWindow::openProject);
 
     m_actions.saveProject = new QAction(QIcon::fromTheme("document-save"), "Save Project", this);
-    m_actions.saveProject->setShortcut(QKeySequence::Save);
     m_actions.saveProject->setStatusTip("Save the current project");
     connect(m_actions.saveProject, &QAction::triggered, this, &MainWindow::saveProject);
 
@@ -217,6 +221,7 @@ void MainWindow::setupActions() {
 
     m_actions.build = new QAction(QIcon::fromTheme("system-run"), "Build", this);
     m_actions.build->setShortcut(QKeySequence(Qt::ControlModifier | Qt::Key_B));
+    m_actions.build->setToolTip("Build firmware (Ctrl+B)");
     m_actions.build->setStatusTip("Build the project");
     connect(m_actions.build, &QAction::triggered, this, &MainWindow::buildProject);
 
@@ -235,7 +240,6 @@ void MainWindow::setupActions() {
 
     // Flash/Upload actions
     m_actions.flashUf2 = new QAction(QIcon::fromTheme("drive-removable-media"), "Flash (UF2 Drag & Drop)", this);
-    m_actions.flashUf2->setShortcut(QKeySequence(Qt::ControlModifier | Qt::Key_F));
     m_actions.flashUf2->setStatusTip("Flash firmware via UF2 drag-and-drop (hold BOOTSEL)");
     connect(m_actions.flashUf2, &QAction::triggered, this, &MainWindow::flashUf2);
 
@@ -252,29 +256,14 @@ void MainWindow::setupActions() {
     m_actions.listDevices->setStatusTip("List connected Pico devices");
     connect(m_actions.listDevices, &QAction::triggered, this, &MainWindow::listDevices);
 
-    // View actions
-    m_actions.showProjectExplorer = new QAction("Project Explorer", this);
-    m_actions.showProjectExplorer->setCheckable(true);
-    m_actions.showProjectExplorer->setChecked(true);
-    connect(m_actions.showProjectExplorer, &QAction::toggled, this, &MainWindow::toggleProjectExplorer);
-
-    m_actions.showOutputConsole = new QAction("Output Console", this);
-    m_actions.showOutputConsole->setCheckable(true);
-    m_actions.showOutputConsole->setChecked(true);
-    connect(m_actions.showOutputConsole, &QAction::toggled, this, &MainWindow::toggleOutputConsole);
-
-    m_actions.showProblemsPanel = new QAction("Problems Panel", this);
-    m_actions.showProblemsPanel->setCheckable(true);
-    m_actions.showProblemsPanel->setChecked(true);
-    connect(m_actions.showProblemsPanel, &QAction::toggled, this, &MainWindow::toggleProblemsPanel);
-
-    m_actions.showWelcomeView = new QAction("Welcome View", this);
+    m_actions.showWelcomeView = new QAction("Welcome Screen", this);
     m_actions.showWelcomeView->setCheckable(true);
     connect(m_actions.showWelcomeView, &QAction::toggled, this, &MainWindow::toggleWelcomeView);
 
     // Emulation actions
     m_actions.emulateRun = new QAction(QIcon::fromTheme("media-playback-start"), "Run Emulation", this);
     m_actions.emulateRun->setShortcut(QKeySequence(Qt::Key_F5));
+    m_actions.emulateRun->setToolTip("Run firmware in the emulator (F5)");
     m_actions.emulateRun->setStatusTip("Load the built firmware and run it in the emulator");
     connect(m_actions.emulateRun, &QAction::triggered, this, &MainWindow::runEmulation);
 
@@ -485,12 +474,7 @@ void MainWindow::setupMenus() {
     m_debugMenu->addAction(m_actions.debugGdbServer);
 
     // View menu
-    m_viewMenu->addAction(m_actions.showProjectExplorer);
-    m_viewMenu->addAction(m_actions.showOutputConsole);
-    m_viewMenu->addAction(m_actions.showProblemsPanel);
-    // (Serial Monitor / Peripherals toggle actions are added in setupDockWidgets)
-    m_viewMenu->addSeparator();
-    m_viewMenu->addAction(m_actions.showWelcomeView);
+    // Panel toggles are added once their docks exist.
 
     // Tools menu
     m_toolsMenu->addAction(m_actions.settings);
@@ -501,50 +485,45 @@ void MainWindow::setupMenus() {
 }
 
 void MainWindow::setupToolbars() {
-    // File toolbar
-    m_fileToolbar = addToolBar("File");
-    m_fileToolbar->setObjectName("fileToolbar");
-    m_fileToolbar->addAction(m_actions.newProject);
-    m_fileToolbar->addAction(m_actions.openProject);
-    m_fileToolbar->addAction(m_actions.saveProject);
-    m_fileToolbar->addSeparator();
-    m_fileToolbar->addAction(m_actions.newFile);
-    m_fileToolbar->addAction(m_actions.openFile);
-    m_fileToolbar->addAction(m_actions.saveFile);
+    m_workspaceToolbar = addToolBar("Workspace");
+    m_workspaceToolbar->setObjectName("workspaceToolbar");
+    m_workspaceToolbar->setMovable(false);
+    m_workspaceToolbar->setToolButtonStyle(Qt::ToolButtonTextOnly);
 
-    // Edit toolbar
-    m_editToolbar = addToolBar("Edit");
-    m_editToolbar->setObjectName("editToolbar");
-    m_editToolbar->addAction(m_actions.undo);
-    m_editToolbar->addAction(m_actions.redo);
-    m_editToolbar->addSeparator();
-    m_editToolbar->addAction(m_actions.cut);
-    m_editToolbar->addAction(m_actions.copy);
-    m_editToolbar->addAction(m_actions.paste);
-    m_editToolbar->addSeparator();
-    m_editToolbar->addAction(m_actions.find);
+    m_actions.openProject->setIconText("Open Project");
+    m_workspaceToolbar->addAction(m_actions.openProject);
+    m_workspaceToolbar->addAction(m_actions.saveFile);
+    m_workspaceToolbar->addSeparator();
+    m_workspaceToolbar->addAction(m_actions.build);
+    m_workspaceToolbar->widgetForAction(m_actions.build)->setObjectName("buildButton");
+    m_workspaceToolbar->addAction(m_actions.cancelBuild);
+    m_actions.emulateRun->setIconText("Run");
+    m_workspaceToolbar->addAction(m_actions.emulateRun);
+    m_workspaceToolbar->addAction(m_actions.emulatePause);
+    m_workspaceToolbar->addAction(m_actions.emulateStop);
 
-    // Build toolbar
-    m_buildToolbar = addToolBar("Build");
-    m_buildToolbar->setObjectName("buildToolbar");
-    m_buildToolbar->addAction(m_actions.configure);
-    m_buildToolbar->addAction(m_actions.build);
-    m_buildToolbar->addAction(m_actions.rebuild);
-    m_buildToolbar->addAction(m_actions.clean);
-    m_buildToolbar->addSeparator();
-    m_buildToolbar->addAction(m_actions.cancelBuild);
-    m_buildToolbar->addSeparator();
-    m_buildToolbar->addAction(m_actions.flashUf2);
-    m_buildToolbar->addAction(m_actions.flashPicotool);
-    m_buildToolbar->addAction(m_actions.verifyFlash);
-    m_buildToolbar->addAction(m_actions.listDevices);
+    auto* flash = new QToolButton(m_workspaceToolbar);
+    flash->setText("Flash");
+    flash->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    flash->setPopupMode(QToolButton::InstantPopup);
+    auto* flashMenu = new QMenu(flash);
+    flashMenu->addActions({m_actions.flashUf2, m_actions.flashPicotool,
+                           m_actions.verifyFlash, m_actions.listDevices});
+    flash->setMenu(flashMenu);
+    m_workspaceToolbar->addWidget(flash);
 
-    // View toolbar
-    m_viewToolbar = addToolBar("View");
-    m_viewToolbar->setObjectName("viewToolbar");
-    m_viewToolbar->addAction(m_actions.showProjectExplorer);
-    m_viewToolbar->addAction(m_actions.showOutputConsole);
-    m_viewToolbar->addAction(m_actions.showProblemsPanel);
+    auto* spacer = new QWidget(m_workspaceToolbar);
+    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    m_workspaceToolbar->addWidget(spacer);
+
+    auto* panels = new QToolButton(m_workspaceToolbar);
+    panels->setText("Panels");
+    panels->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    panels->setPopupMode(QToolButton::InstantPopup);
+    panels->setMenu(m_viewMenu);
+    m_workspaceToolbar->addWidget(panels);
+    m_actions.settings->setIconText("Settings");
+    m_workspaceToolbar->addAction(m_actions.settings);
 }
 
 void MainWindow::setupDockWidgets() {
@@ -553,6 +532,9 @@ void MainWindow::setupDockWidgets() {
     m_editorTabs->setTabsClosable(true);
     m_editorTabs->setMovable(true);
     m_editorTabs->setDocumentMode(true);
+    m_editorTabs->setUsesScrollButtons(true);
+    m_editorTabs->tabBar()->setProperty("role", "editor");
+    m_editorTabs->setObjectName("editorTabs");
     connect(m_editorTabs, &QTabWidget::tabCloseRequested,
             this, [this](int index) {
                 QWidget* widget = m_editorTabs->widget(index);
@@ -563,22 +545,38 @@ void MainWindow::setupDockWidgets() {
                     }
                 }
             });
-    connect(m_editorTabs, &QTabWidget::currentChanged,
-            this, [this](int index) {
-                updateActions();
-            });
     // Central container: welcome view and editor tabs swap via a stack.
     // Never swap them via setCentralWidget - that DELETES the replaced
     // widget and left a dangling pointer behind (project-open crash).
     m_centralStack = new QStackedWidget(this);
     m_centralStack->addWidget(m_editorTabs);
+    m_emptyEditor = new QWidget(m_centralStack);
+    auto* emptyLayout = new QVBoxLayout(m_emptyEditor);
+    emptyLayout->setAlignment(Qt::AlignCenter);
+    auto* emptyLabel = new QLabel("Open a file from Project Explorer to start editing.", m_emptyEditor);
+    emptyLabel->setObjectName("emptyEditorMessage");
+    emptyLabel->setAlignment(Qt::AlignCenter);
+    emptyLabel->setWordWrap(true);
+    emptyLayout->addWidget(emptyLabel);
+    auto* openFileButton = new QPushButton("Open File…", m_emptyEditor);
+    connect(openFileButton, &QPushButton::clicked, this, &MainWindow::openFile);
+    emptyLayout->addWidget(openFileButton, 0, Qt::AlignHCenter);
+    m_centralStack->addWidget(m_emptyEditor);
     setCentralWidget(m_centralStack);
 
     // Project Explorer
     m_projectExplorer = new ProjectExplorer(this);
     m_projectExplorerDock = new QDockWidget("Project Explorer", this);
     m_projectExplorerDock->setObjectName("projectExplorerDock");
-    m_projectExplorerDock->setWidget(m_projectExplorer);
+    m_projectExplorerStack = new QStackedWidget(m_projectExplorerDock);
+    m_projectExplorerStack->setMinimumWidth(178);
+    auto* noProject = new QLabel("No project open", m_projectExplorerStack);
+    noProject->setObjectName("emptyEditorMessage");
+    noProject->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
+    noProject->setMargin(16);
+    m_projectExplorerStack->addWidget(noProject);
+    m_projectExplorerStack->addWidget(m_projectExplorer);
+    m_projectExplorerDock->setWidget(m_projectExplorerStack);
     m_projectExplorerDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
     addDockWidget(Qt::LeftDockWidgetArea, m_projectExplorerDock);
 
@@ -600,7 +598,6 @@ void MainWindow::setupDockWidgets() {
 
     // Tabify output and problems
     tabifyDockWidget(m_outputConsoleDock, m_problemsPanelDock);
-    m_outputConsoleDock->raise();
 
     // Serial Monitor (terminal view, tabbed next to Output/Problems)
     m_serialMonitor = new SerialMonitor(this);
@@ -620,11 +617,6 @@ void MainWindow::setupDockWidgets() {
     m_peripheralViewDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
     addDockWidget(Qt::RightDockWidgetArea, m_peripheralViewDock);
 
-    // View menu toggles for the new docks - toggleViewAction() tracks dock
-    // state correctly (including tabified docks behind another tab)
-    m_viewMenu->addAction(m_serialMonitorDock->toggleViewAction());
-    m_viewMenu->addAction(m_peripheralViewDock->toggleViewAction());
-
     // Debugger dock (registers / memory / session log + GDB server status)
     m_debuggerView = new DebuggerView(this);
     m_debuggerView->setEmulator(m_emulator.get());
@@ -634,26 +626,43 @@ void MainWindow::setupDockWidgets() {
     m_debuggerViewDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
     addDockWidget(Qt::RightDockWidgetArea, m_debuggerViewDock);
     tabifyDockWidget(m_peripheralViewDock, m_debuggerViewDock);
+    m_viewMenu->addAction(m_projectExplorerDock->toggleViewAction());
+    m_viewMenu->addSeparator();
+    m_viewMenu->addActions({m_outputConsoleDock->toggleViewAction(), m_problemsPanelDock->toggleViewAction(),
+                            m_serialMonitorDock->toggleViewAction()});
+    m_viewMenu->addSeparator();
+    m_viewMenu->addAction(m_peripheralViewDock->toggleViewAction());
     m_viewMenu->addAction(m_debuggerViewDock->toggleViewAction());
+    m_viewMenu->addSeparator();
+    m_viewMenu->addAction(m_actions.showWelcomeView);
+
+    setCorner(Qt::BottomLeftCorner, Qt::LeftDockWidgetArea);
+    setCorner(Qt::BottomRightCorner, Qt::RightDockWidgetArea);
+    resizeDocks({m_projectExplorerDock}, {230}, Qt::Horizontal);
+    resizeDocks({m_outputConsoleDock}, {185}, Qt::Vertical);
+    m_outputConsoleDock->hide();
+    m_problemsPanelDock->hide();
+    m_serialMonitorDock->hide();
+    m_peripheralViewDock->hide();
+    m_debuggerViewDock->hide();
 
     // Welcome View (shown when no project is open)
     m_welcomeView = new WelcomeView(this);
     m_centralStack->addWidget(m_welcomeView);
-    m_centralStack->setCurrentWidget(m_editorTabs);
+    toggleWelcomeView(true);
 }
 
 void MainWindow::setupStatusBar() {
     m_statusLabel = new QLabel("Ready");
-    m_statusLabel->setMinimumWidth(200);
+    m_statusLabel->setMinimumWidth(0);
+    m_statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     statusBar()->addWidget(m_statusLabel, 1);
 
-    m_cursorPositionLabel = new QLabel("Ln 1, Col 1");
-    m_cursorPositionLabel->setMinimumWidth(120);
+    m_cursorPositionLabel = new QLabel();
     m_cursorPositionLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     statusBar()->addPermanentWidget(m_cursorPositionLabel);
 
     m_buildStatusLabel = new QLabel();
-    m_buildStatusLabel->setMinimumWidth(100);
     statusBar()->addPermanentWidget(m_buildStatusLabel);
 
     m_buildProgressBar = new QProgressBar();
@@ -679,6 +688,10 @@ void MainWindow::setupConnections() {
                     if (index >= 0) {
                         m_editorTabs->setCurrentIndex(index);
                     }
+                    m_cursorPositionLabel->setText(QString("Ln %1, Col %2")
+                        .arg(editor->widget()->currentLine()).arg(editor->widget()->currentColumn()));
+                } else {
+                    m_cursorPositionLabel->clear();
                 }
                 updateActions();
             });
@@ -726,6 +739,9 @@ void MainWindow::setupConnections() {
                     return;
                 }
                 m_editorManager->openFileAtLine(resolved, line, column);
+                if (m_editorManager->findEditorByFilePath(resolved)) {
+                    toggleWelcomeView(false);
+                }
                 m_statusLabel->setText(QString("Jumped to %1:%2").arg(file).arg(line));
             });
 
@@ -747,30 +763,16 @@ void MainWindow::setupConnections() {
     connect(m_projectExplorer, &ProjectExplorer::fileOpened, this, [this](const QString& path) {
         if (!m_editorManager->openFile(path)) {
             QMessageBox::warning(this, "Error", "Failed to open file: " + path);
+        } else {
+            toggleWelcomeView(false);
         }
     });
 
     // Welcome view shortcuts
     connect(m_welcomeView, &WelcomeView::newProjectRequested, this, &MainWindow::newProject);
     connect(m_welcomeView, &WelcomeView::openProjectRequested, this, &MainWindow::openProject);
+    connect(m_welcomeView, &WelcomeView::openRecentProject, this, &MainWindow::openRecentProject);
     connect(m_welcomeView, &WelcomeView::openSettingsRequested, this, &MainWindow::showSettings);
-
-    // Fresh-machine onboarding: surface missing tools on the welcome screen
-    {
-        QStringList missing;
-        for (const auto& item : BuildManager::checkEnvironment()) {
-            if (!item.ok) {
-                missing << (item.name + ": " + item.detail);
-            }
-        }
-        if (!missing.isEmpty()) {
-            m_welcomeView->setEnvironmentWarnings(missing);
-        }
-    }
-
-    // Note: dock visibility is tracked by each dock's toggleViewAction()
-    // (see setupDockWidgets). A custom visibilityChanged -> setChecked link
-    // would wrongly close tabified docks whose tab is simply not current.
 
     // Emulator status
     connect(m_emulator.get(), &Emulator::stateChanged,
@@ -837,19 +839,8 @@ void MainWindow::saveSettings() {
 
 void MainWindow::applySettingsToUI() {
     Config::UISettings uiSettings = Config::instance().uiSettings();
-    m_actions.showProjectExplorer->setChecked(true);
-    m_actions.showOutputConsole->setChecked(true);
-    m_actions.showProblemsPanel->setChecked(true);
-    m_serialMonitorDock->toggleViewAction()->setChecked(true);
-    m_peripheralViewDock->toggleViewAction()->setChecked(true);
-    m_actions.showWelcomeView->setChecked(!m_projectManager->hasProject());
-
-    // UI visibility options from settings
     statusBar()->setVisible(uiSettings.showStatusBar);
-    for (QToolBar* toolbar : findChildren<QToolBar*>()) {
-        toolbar->setVisible(uiSettings.showToolBar);
-    }
-    // uiSettings.theme and uiSettings.language are stored for future use
+    m_workspaceToolbar->setVisible(uiSettings.showToolBar);
 }
 
 QString MainWindow::loadStylesheet(const QString& theme) {
@@ -880,6 +871,7 @@ QString MainWindow::loadStylesheet(const QString& theme) {
         style.replace("#3A4A5A", "#C9D4E0"); // selection
         style.replace("#C87A3E", "#A05E2E"); // accent-copper: darker for contrast
         style.replace("#9A5E2E", "#7A4A22"); // copper pressed/active
+        style.replace("#17120E", "#FFFFFF"); // text on copper buttons
     }
     return style;
 }
@@ -890,12 +882,10 @@ void MainWindow::applyTheme(const QString& theme) {
             theme.compare("light", Qt::CaseInsensitive) == 0 ? "light" : "dark";
     qApp->setProperty("theme", resolved);
     qApp->setStyleSheet(loadStylesheet(resolved));
+    m_editorManager->applySettingsToAll(Config::instance().editorSettings());
 }
 
 void MainWindow::applySettingsToComponents() {
-    // Editor settings (font, tab size, whitespace, ...) for all open editors
-    m_editorManager->applySettingsToAll(Config::instance().editorSettings());
-
     // Build system configuration
     Config::BuildSettings bs = Config::instance().buildSettings();
     m_buildManager->setToolchain(bs.cmakePath, bs.ninjaPath, bs.armGccPath);
@@ -906,8 +896,16 @@ void MainWindow::applySettingsToComponents() {
     m_buildManager->setBuildType(bs.buildType);
     m_buildManager->setVerbose(bs.verboseBuild);
 
-    // Theme (Config ui/theme: system|light|dark)
     applyTheme(Config::instance().uiSettings().theme);
+
+    QStringList missing;
+    for (const auto& item : BuildManager::checkEnvironment(
+             bs.picoSdkPath, bs.armGccPath, bs.cmakePath, bs.ninjaPath)) {
+        if (!item.ok) {
+            missing << QString("%1 — %2").arg(item.name, item.detail);
+        }
+    }
+    m_welcomeView->setEnvironmentWarnings(missing);
 
     // UI chrome
     applySettingsToUI();
@@ -1124,8 +1122,6 @@ void MainWindow::updateActions() {
 
     m_actions.saveProject->setEnabled(hasProject);
     m_actions.closeProject->setEnabled(hasProject);
-    m_actions.newFile->setEnabled(hasProject);
-    m_actions.openFile->setEnabled(hasProject);
     m_actions.saveFile->setEnabled(hasEditor);
     m_actions.saveFileAs->setEnabled(hasEditor);
     m_actions.closeFile->setEnabled(hasEditor);
@@ -1137,12 +1133,14 @@ void MainWindow::updateActions() {
     m_actions.paste->setEnabled(hasEditor);
     m_actions.find->setEnabled(hasEditor);
     m_actions.replace->setEnabled(hasEditor);
+    m_actions.formatDocument->setEnabled(hasEditor);
 
     m_actions.configure->setEnabled(hasProject && !isBuilding);
     m_actions.build->setEnabled(hasProject && !isBuilding);
     m_actions.rebuild->setEnabled(hasProject && !isBuilding);
     m_actions.clean->setEnabled(hasProject && !isBuilding);
     m_actions.cancelBuild->setEnabled(isBuilding);
+    m_actions.cancelBuild->setVisible(isBuilding);
 
     m_actions.debugGdbServer->setChecked(m_emulator && m_emulator->isRspServerRunning());
 
@@ -1159,8 +1157,10 @@ void MainWindow::updateActions() {
     bool emuPaused = m_emulator && m_emulator->state() == Emulator::State::Paused;
     m_actions.emulateRun->setEnabled(hasProject && !isBuilding && !emuRunning);
     m_actions.emulatePause->setEnabled(emuRunning || emuPaused);
+    m_actions.emulatePause->setVisible(emuRunning || emuPaused);
     m_actions.emulatePause->setText(emuPaused ? "Resume" : "Pause");
     m_actions.emulateStop->setEnabled(emuRunning || emuPaused);
+    m_actions.emulateStop->setVisible(emuRunning || emuPaused);
     m_actions.emulateReset->setEnabled(hasProject && !isBuilding && !emuRunning);
 
     updateWindowTitle();
@@ -1177,6 +1177,13 @@ void MainWindow::addEditorTab(Editor* editor) {
 
     int index = m_editorTabs->addTab(widget, tabTitle);
     m_editorTabs->setCurrentIndex(index);
+    m_editorTabs->setTabToolTip(index, editor->filePath());
+    toggleWelcomeView(false);
+    connect(editor, &Editor::cursorPositionChanged, this, [this, editor](int line, int column) {
+        if (m_editorManager->currentEditor() == editor) {
+            m_cursorPositionLabel->setText(QString("Ln %1, Col %2").arg(line).arg(column));
+        }
+    });
 
     // Connect editor signals for tab updates
     connect(editor, &Editor::fileOpened, this, [this, editor](const QString& path) {
@@ -1218,10 +1225,15 @@ void MainWindow::removeEditorTab(Editor* editor) {
     if (index >= 0) {
         m_editorTabs->removeTab(index);
     }
+    if (m_editorTabs->count() == 0) {
+        toggleWelcomeView(!m_projectManager->hasProject() || m_actions.showWelcomeView->isChecked());
+    }
 }
 
 void MainWindow::updateRecentProjectsMenu() {
     QStringList recent = m_projectManager->recentProjects();
+    m_welcomeView->setRecentProjects(recent);
+    m_recentProjectsMenu->setEnabled(!recent.isEmpty());
     for (int i = 0; i < 10; ++i) {
         if (i < recent.size()) {
             QString path = recent[i];
@@ -1298,13 +1310,15 @@ void MainWindow::newFile() {
 
 void MainWindow::openFile() {
     QString file = QFileDialog::getOpenFileName(this, "Open File",
-        m_projectManager->hasProject() ? m_projectManager->currentProject()->projectDir() : QCoreApplication::applicationDirPath(),
+        m_projectManager->hasProject() ? m_projectManager->currentProject()->projectDir() : Paths::projectsDir(),
         "Project Files (*.c *.h *.cpp *.hpp *.cmake *.txt *.md);;All Files (*)");
     if (file.isEmpty()) return;
 
     Editor* editor = m_editorManager->openFile(file);
     if (!editor) {
         QMessageBox::warning(this, "Error", "Failed to open file: " + file);
+    } else {
+        toggleWelcomeView(false);
     }
 }
 
@@ -1615,10 +1629,13 @@ void MainWindow::onEmulationTick() {
 }
 
 void MainWindow::toggleWelcomeView(bool checked) {
-    const bool welcome = checked && !m_projectManager->hasProject();
-    QWidget* target = welcome ? static_cast<QWidget*>(m_welcomeView)
-                              : static_cast<QWidget*>(m_editorTabs);
-    m_centralStack->setCurrentWidget(target);
+    if (checked) {
+        m_centralStack->setCurrentWidget(m_welcomeView);
+    } else {
+        m_centralStack->setCurrentWidget(m_editorTabs->count() > 0
+                                       ? static_cast<QWidget*>(m_editorTabs) : m_emptyEditor);
+    }
+    const QSignalBlocker blocker(m_actions.showWelcomeView);
     m_actions.showWelcomeView->setChecked(checked);
 }
 
@@ -1651,6 +1668,7 @@ void MainWindow::onProjectOpened(Project* project) {
     m_buildManager->setBuildDirectory(project->buildDir());
     toggleWelcomeView(false);
     m_projectExplorer->setProject(project);
+    m_projectExplorerStack->setCurrentWidget(m_projectExplorer);
     updateActions();
     m_statusLabel->setText(QString("Project loaded: %1").arg(project->metadata().displayName));
 }
@@ -1662,12 +1680,16 @@ void MainWindow::onProjectClosed() {
         resetFlightSim();
     }
     m_projectExplorer->setProject(nullptr);
+    m_projectExplorerStack->setCurrentIndex(0);
     toggleWelcomeView(true);
     updateActions();
     m_statusLabel->setText("No project open");
 }
 
 void MainWindow::onBuildStarted(BuildManager::BuildAction action) {
+    m_problemsPanel->clearProblems();
+    m_outputConsoleDock->show();
+    m_outputConsoleDock->raise();
     QString actionStr;
     switch (action) {
         case BuildManager::BuildAction::Configure: actionStr = "Configuring"; break;
@@ -1705,6 +1727,10 @@ void MainWindow::onBuildFinished(const BuildManager::BuildResult& result) {
             m_outputConsole->appendOutput("Generated artifacts: " + artifacts, false);
         }
     } else if (result.status == BuildManager::BuildStatus::Failed) {
+        if (m_problemsPanel->errorCount() > 0) {
+            m_problemsPanelDock->show();
+            m_problemsPanelDock->raise();
+        }
         m_buildStatusLabel->setText("Build Failed");
         m_buildStatusLabel->setStyleSheet("color: red;");
         m_statusLabel->setText("Build failed");

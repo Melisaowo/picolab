@@ -43,6 +43,7 @@ void LineNumberArea::paintEvent(QPaintEvent* event) {
 // EditorWidget implementation
 EditorWidget::EditorWidget(QWidget* parent)
     : QPlainTextEdit(parent) {
+    setProperty("editor", true);
     // Basic autocomplete (spec 10.1): C keywords + common Pico SDK APIs.
     // Projects can install a richer model via setCompleter().
     static const QStringList kCompletions = {
@@ -173,33 +174,10 @@ void EditorWidget::onModificationChanged(bool modified) {
     emit modificationChanged(modified);
 }
 
-void EditorWidget::paintEvent(QPaintEvent* event) {
-    QPlainTextEdit::paintEvent(event);
-
-    // Draw line numbers
-    if (m_showLineNumbers) {
-        QPainter painter(m_lineNumberArea);
-        painter.fillRect(event->rect(), palette().alternateBase());
-
-        QTextBlock block = firstVisibleBlock();
-        int blockNumber = block.blockNumber();
-        int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
-        int bottom = top + qRound(blockBoundingRect(block).height());
-
-        while (block.isValid() && top <= event->rect().bottom()) {
-            if (block.isVisible() && bottom >= event->rect().top()) {
-                QString number = QString::number(blockNumber + 1);
-                painter.setPen(palette().color(QPalette::Text).lighter(150));
-                painter.drawText(0, top, m_lineNumberArea->width() - 5,
-                               fontMetrics().height(),
-                               Qt::AlignRight, number);
-            }
-
-            block = block.next();
-            top = bottom;
-            bottom = top + qRound(blockBoundingRect(block).height());
-            ++blockNumber;
-        }
+void EditorWidget::changeEvent(QEvent* event) {
+    QPlainTextEdit::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange) {
+        highlightCurrentLine();
     }
 }
 
@@ -438,7 +416,7 @@ void EditorWidget::highlightCurrentLine() {
 
     if (m_highlightCurrentLine && !isReadOnly()) {
         QTextEdit::ExtraSelection selection;
-        QColor lineColor = palette().color(QPalette::Highlight).lighter(180);
+        const QColor lineColor = palette().color(QPalette::AlternateBase);
         selection.format.setBackground(lineColor);
         selection.format.setProperty(QTextFormat::FullWidthSelection, true);
         selection.cursor = textCursor();
@@ -511,25 +489,27 @@ void EditorWidget::highlightMatchingBrace() {
 
 void EditorWidget::applyColorScheme() {
     QPalette p = palette();
-
-    if (m_colorScheme == "dark" || (m_colorScheme == "system" &&
-        QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark)) {
-        // Dark theme
-        p.setColor(QPalette::Base, QColor(30, 30, 30));
-        p.setColor(QPalette::Text, QColor(220, 220, 220));
-        p.setColor(QPalette::Highlight, QColor(60, 100, 160));
-        p.setColor(QPalette::HighlightedText, Qt::white);
-        p.setColor(QPalette::AlternateBase, QColor(40, 40, 40));
-    } else {
-        // Light theme
-        p.setColor(QPalette::Base, Qt::white);
-        p.setColor(QPalette::Text, Qt::black);
-        p.setColor(QPalette::Highlight, QColor(0, 100, 200));
-        p.setColor(QPalette::HighlightedText, Qt::white);
-        p.setColor(QPalette::AlternateBase, QColor(240, 240, 240));
-    }
-
+    const bool dark = m_colorScheme == "dark"
+        || (m_colorScheme == "default" && qApp->property("theme").toString() == "dark")
+        || (m_colorScheme == "system" && QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark);
+    p.setColor(QPalette::Base, QColor(dark ? "#0D0F11" : "#FFFFFF"));
+    p.setColor(QPalette::Text, QColor(dark ? "#E8EBEF" : "#1A1D21"));
+    p.setColor(QPalette::Highlight, QColor(dark ? "#3A4A5A" : "#C9D4E0"));
+    p.setColor(QPalette::HighlightedText, p.color(QPalette::Text));
+    p.setColor(QPalette::AlternateBase, QColor(dark ? "#1C2229" : "#ECEEF0"));
+    p.setColor(QPalette::PlaceholderText, QColor(dark ? "#7A848E" : "#5A636B"));
     setPalette(p);
+    const QString editorStyle = QString(
+        "QPlainTextEdit[editor=\"true\"] { background: %1; color: %2; "
+        "selection-background-color: %3; selection-color: %2; }")
+        .arg(p.color(QPalette::Base).name(), p.color(QPalette::Text).name(),
+             p.color(QPalette::Highlight).name());
+    if (styleSheet() != editorStyle) {
+        setStyleSheet(editorStyle);
+    }
+    if (m_syntaxHighlighter) {
+        m_syntaxHighlighter->setColorScheme(dark ? "dark" : "light");
+    }
 
     // Update line number area
     m_lineNumberArea->update();
@@ -637,6 +617,7 @@ void EditorWidget::setSyntaxHighlighter(SyntaxHighlighter* highlighter) {
     m_syntaxHighlighter = highlighter;
     if (m_syntaxHighlighter) {
         m_syntaxHighlighter->setDocument(document());
+        applyColorScheme();
     }
 }
 
@@ -692,7 +673,9 @@ void EditorWidget::lineNumberAreaPaintEvent(QPaintEvent* event) {
     while (block.isValid() && top <= event->rect().bottom()) {
         if (block.isVisible() && bottom >= event->rect().top()) {
             QString number = QString::number(blockNumber + 1);
-            painter.setPen(palette().color(QPalette::Text).lighter(150));
+            const auto role = blockNumber == textCursor().blockNumber()
+                ? QPalette::Text : QPalette::PlaceholderText;
+            painter.setPen(palette().color(role));
             painter.drawText(0, top, m_lineNumberArea->width() - 5,
                            fontMetrics().height(),
                            Qt::AlignRight, number);

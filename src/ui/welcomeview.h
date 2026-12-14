@@ -1,12 +1,10 @@
 #pragma once
 
 #include <QWidget>
-#include <QVBoxLayout>
-#include <QLabel>
 #include <QStringList>
-#include <QPushButton>
-#include <QListWidget>
-#include <QScrollArea>
+
+class QLabel;
+class QListWidget;
 
 namespace picolab {
 
@@ -19,6 +17,7 @@ public:
 
     // Show/hide the setup-check warnings box (missing external tools)
     void setEnvironmentWarnings(const QStringList& warnings);
+    void setRecentProjects(const QStringList& paths);
 
 signals:
     void newProjectRequested();
@@ -28,11 +27,8 @@ signals:
 
 private:
     void setupUi();
-    void setupRecentProjects();
-    void applyStyles();
-
     QListWidget* m_recentProjectsList = nullptr;
-    QLabel* m_versionLabel = nullptr;
+    QLabel* m_recentEmptyLabel = nullptr;
     QLabel* m_envLabel = nullptr;
 };
 

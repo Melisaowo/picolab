@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(PicoLab
-    VERSION 1.5.0
+    VERSION 1.5.1
     LANGUAGES CXX C
     DESCRIPTION "Professional desktop development environment for Raspberry Pi Pico and RP2040"
 )
@@ -44,7 +44,6 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS
     Quick
     Qml
     Core5Compat
-    Test
 )
 
 # Qt6 tools
@@ -72,18 +71,24 @@ endif()
 # Include directories
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/src)
 
-# Enable testing
-enable_testing()
+include(CTest)
+if(BUILD_TESTING)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Test)
+endif()
 
 # Subdirectories
 add_subdirectory(resources)
 add_subdirectory(src)
-add_subdirectory(tests)
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()
 
 # Installation
 install(TARGETS PicoLab
     RUNTIME DESTINATION bin
 )
+install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION share/doc/picolab)
+install(DIRECTORY resources/licenses/ DESTINATION share/doc/picolab/licenses)
 
 install(DIRECTORY resources/
     DESTINATION share/picolab

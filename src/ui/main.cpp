@@ -16,6 +16,7 @@
 #include <QTimer>
 #include <QPainter>
 #include <QFontDatabase>
+#include <QStandardPaths>
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
@@ -32,6 +33,7 @@ int main(int argc, char* argv[]) {
 
     QCommandLineOption projectOption("project", "Open project file", "path");
     parser.addOption(projectOption);
+    parser.addPositionalArgument("project-file", "Open a PicoLab project file.", "[project-file]");
 
     QCommandLineOption configOption("config", "Use custom config directory", "path");
     parser.addOption(configOption);
@@ -43,11 +45,10 @@ int main(int argc, char* argv[]) {
 
     // Initialize paths first (before config)
     QString configDir = parser.value(configOption);
-    if (configDir.isEmpty()) {
-        picolab::Paths::initialize();
-    } else {
-        picolab::Paths::initialize(configDir);
+    if (configDir.isEmpty() && qEnvironmentVariableIsSet("APPIMAGE")) {
+        configDir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     }
+    picolab::Paths::initialize(configDir);
 
     // Initialize logger
     picolab::LogLevel logLevel = picolab::LogLevel::Info;
@@ -101,10 +102,12 @@ int main(int argc, char* argv[]) {
 
     // Initialize subsystems
     mainWindow.initialize();
+    app.setWindowIcon(QIcon(":/icons/picolab.svg"));
 
-    // Handle command line project
-    if (parser.isSet(projectOption)) {
-        QString projectPath = parser.value(projectOption);
+    // Both --project and the desktop launcher's file argument use this path.
+    const QString projectPath = parser.isSet(projectOption)
+        ? parser.value(projectOption) : parser.positionalArguments().value(0);
+    if (!projectPath.isEmpty()) {
         if (QFile::exists(projectPath)) {
             QTimer::singleShot(0, [&mainWindow, projectPath]() {
                 mainWindow.projectManager()->openProject(projectPath);

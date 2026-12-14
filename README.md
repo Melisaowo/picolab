@@ -2,14 +2,14 @@
 
 PicoLab is a desktop IDE for Raspberry Pi Pico projects. Create or import a C/C++ project, build it with the Pico SDK, and flash a UF2 or run an RP2040 ELF in the emulator. The Flight Monitor adds a 3D quadcopter simulation with live motor and sensor feedback.
 
-[Download PicoLab 1.5 for Linux x86-64](https://github.com/Melisaowo/picolab/releases/tag/v1.5) · [Build from source](BUILD.md) · [Release history](CHANGELOG.md)
+[Download PicoLab for Linux x86-64](https://github.com/Melisaowo/picolab/releases/latest) · [Build from source](BUILD.md) · [Release history](CHANGELOG.md)
 
 ## Get started
 
-1. Extract the Linux release and run `bin/PicoLab` from the extracted directory. The binary needs compatible Qt 6 runtime libraries. See [Build and install](BUILD.md) for requirements and the source-build option.
+1. Download the Linux x86-64 AppImage, make it executable, and launch it. The AppImage bundles Qt. See [Build and install](BUILD.md) for archive and source-build options.
 2. Install the Pico SDK and an ARM GNU toolchain for firmware builds. In **Settings → Build**, set the SDK path and check the toolchain status.
-3. Choose **File → New Project** for a template or follow the import flow for an existing CMake project. Use **Build → Build** to generate firmware.
-4. To run supported RP2040 firmware on your desktop, select **Emulate → Run Emulation** and use the Debugger and Peripherals panels. To flash a physical board, enter BOOTSEL mode and use **Build → Flash (UF2 Drag & Drop)** or copy the generated UF2 to the board.
+3. Choose **New Project** for a template or follow the import flow for an existing CMake project. Select **Build** in the toolbar to generate firmware.
+4. Select **Run** to emulate supported RP2040 firmware and find the Debugger and Peripherals views under **Panels**. To flash a physical board, enter BOOTSEL mode and choose **Flash → Flash (UF2 Drag & Drop)** or copy the generated UF2 to the board.
 
 The editor provides syntax highlighting, completion, search and replace, and build-error navigation. Firmware builds and flashing depend on the target board and SDK. The desktop emulator models an RP2040 and a subset of its peripherals.
 

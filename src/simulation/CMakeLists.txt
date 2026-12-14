@@ -39,8 +39,3 @@ install(FILES
     battery_bridge.h
     DESTINATION include/picolab/simulation
 )
-
-# Add tests
-if(BUILD_TESTING)
-    add_subdirectory(tests)
-endif()

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.1
+
+- Grouped build, emulation, flashing, and panel controls in a single workspace toolbar.
+- Added working recent projects to the welcome screen and an empty editor view with a file shortcut.
+- Opened build output automatically and brought compiler errors forward in the Problems panel.
+- Added Linux AppImage packaging with a writable per-user data directory.
+
 ## 1.5.0 (v1.5)
 
 - Added standalone Pico quadcopter firmware with ExpressLRS control and a Pico W web-control build. Both examples include wiring diagrams and HC-SR04 height hold.

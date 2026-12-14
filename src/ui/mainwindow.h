@@ -188,6 +188,8 @@ private:
     // Central widget (tabbed editors)
     QTabWidget* m_editorTabs = nullptr;
     QStackedWidget* m_centralStack = nullptr;
+    QWidget* m_emptyEditor = nullptr;
+    QStackedWidget* m_projectExplorerStack = nullptr;
 
     // Emulation
     QTimer* m_emulationTimer = nullptr;
@@ -249,9 +251,6 @@ private:
         QAction* listDevices = nullptr;
 
         // View
-        QAction* showProjectExplorer = nullptr;
-        QAction* showOutputConsole = nullptr;
-        QAction* showProblemsPanel = nullptr;
         QAction* showWelcomeView = nullptr;
 
         // Emulation
@@ -291,10 +290,7 @@ private:
     QMenu* m_recentProjectsMenu = nullptr;
 
     // Toolbars
-    QToolBar* m_fileToolbar = nullptr;
-    QToolBar* m_editToolbar = nullptr;
-    QToolBar* m_buildToolbar = nullptr;
-    QToolBar* m_viewToolbar = nullptr;
+    QToolBar* m_workspaceToolbar = nullptr;
 
     // Status bar
     QLabel* m_statusLabel = nullptr;

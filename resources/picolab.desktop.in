@@ -1,10 +1,10 @@
 [Desktop Entry]
-Version=@PROJECT_VERSION@
+Version=1.0
 Type=Application
 Name=PicoLab
 GenericName=Raspberry Pi Pico IDE
 Comment=Professional development environment for Raspberry Pi Pico and RP2040
-Exec=PicoLab %F
+Exec=PicoLab %f
 Icon=picolab
 Terminal=false
 Categories=Development;IDE;Electronics;Engineering;
